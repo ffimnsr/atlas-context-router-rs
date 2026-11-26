@@ -13,7 +13,6 @@
 !SECURITY.md
 !SUPPORT.md
 !MCP_TOOLS.md
-!AGENTS.md
 !AGENTS_MCP_TESTS.md
 !docs/PLAN-*.md
 
@@ -56,3 +55,6 @@ coverage/
 /packages/atlas-mcp/db
 /packages/atlas-mcp/context.db
 /packages/atlas-mcp/session.db
+
+# Repo references
+/repo-refs
