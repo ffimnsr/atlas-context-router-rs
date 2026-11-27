@@ -31,7 +31,7 @@
     {
       "id": "q2-taxes-and-totals",
       "question": "Which ERPNext controller computes item-level taxes and the grand total for selling documents, and which method on that controller is the entry point?",
-      "queries": ["calculate_taxes_and_totals", "taxes_and_totals", "grand_total compute_taxes"],
+      "queries": ["calculate_taxes_and_totals", "taxes_and_totals", "grand_total compute_taxes", "sales_order", "quotation"],
       "key_facts": [
         {
           "id": "f1",
@@ -87,7 +87,7 @@
     {
       "id": "q5-stock-reconciliation-ledger",
       "question": "How does a Stock Reconciliation change inventory in ERPNext, and which ledger records the resulting stock movement?",
-      "queries": ["stock_reconciliation", "make_sl_entries", "stock_ledger_entry sle"],
+      "queries": ["stock_reconciliation", "make_sl_entries", "stock_ledger_entry sle", "serial_and_batch_bundle"],
       "key_facts": [
         {
           "id": "f1",
