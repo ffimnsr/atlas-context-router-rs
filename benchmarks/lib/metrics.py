@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -68,7 +69,8 @@ def token_f1(answer: str, gold_answers: Sequence[str]) -> float:
             return 1.0
         if not answer_tokens or not gold_tokens:
             continue
-        overlap = len(set(answer_tokens).intersection(gold_tokens))
+        # Multiset overlap: repeated tokens must be matched, not collapsed.
+        overlap = sum((Counter(answer_tokens) & Counter(gold_tokens)).values())
         if overlap == 0:
             continue
         precision = overlap / len(answer_tokens)

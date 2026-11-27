@@ -21,6 +21,7 @@ from typing import Any
 from lib import datasets, metrics
 from lib.atlas_cli import AtlasCli
 from lib.judge import LlmClient, judge_answer_correct
+from lib.progress import Progress
 
 SESSION_TAG = "session:"
 
@@ -114,6 +115,8 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
     ingest_stats: list[dict[str, Any]] = []
     ingest_seconds = 0.0
     needle_hits: list[float] = []
+    progress = Progress("longmemeval items", len(sample), every_pct=10)
+    progress.start(f"top-{topk}, one haystack per item")
     for item in sample:
         stats = ingest_item(cli, item)
         ingest_stats.append(stats)
@@ -140,6 +143,9 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
             row["gold"] = gold
             row["correct"] = judged["correct"]
         rows.append(row)
+        progress.update(len(rows), f"{stats['turns_stored']} turns, qid {qid}")
+    progress.done(f"needle_recall@{topk}="
+                  f"{metrics.mean(needle_hits):.3f}")
 
     report: dict[str, Any] = {
         "suite": "longmemeval",

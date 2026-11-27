@@ -4,6 +4,7 @@ use atlas_core::Result;
 use atlas_core::SystemClock;
 use atlas_store_markdown::MarkdownStore;
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 
 use super::super::memory::derive_memory_id;
 use super::super::memory::format_memory_now;
@@ -11,6 +12,7 @@ use super::MEMORY_LINK_RELATIONS;
 use super::MemoryLink;
 use super::MemoryRecord;
 use super::NewMemory;
+use super::RELATION_SUPERSEDES;
 use super::encoding::dedupe_tags;
 use super::encoding::encode_record;
 use super::encoding::markdown_error;
@@ -111,6 +113,16 @@ fn write_record_with_index(
             message: error.to_string(),
         }
     })?;
+    // Only supersedes links can change `superseded_by` for other rows. A
+    // store with plain links must not rescan every memory in the repo: that
+    // made ingest quadratic once a project accumulated thousands of rows.
+    // Capture the previous side too so removing a supersedes link refreshes
+    // the index exactly once.
+    let needs_supersession_refresh = record
+        .links
+        .iter()
+        .any(|link| link.relation == RELATION_SUPERSEDES)
+        || index_has_supersedes_links(conn, &record.id)?;
     store.write_record(&relative, &encoded)?;
     index_upsert(store, conn, record, &relative).map_err(|error| {
         atlas_store_markdown::MarkdownError::InvalidValue {
@@ -118,13 +130,42 @@ fn write_record_with_index(
             message: error.to_string(),
         }
     })?;
-    refresh_supersession_index(conn, &record.repo_root).map_err(|error| {
-        atlas_store_markdown::MarkdownError::InvalidValue {
+    if needs_supersession_refresh {
+        refresh_supersession_index(conn, &record.repo_root).map_err(|error| {
+            atlas_store_markdown::MarkdownError::InvalidValue {
+                field: "index".to_owned(),
+                message: error.to_string(),
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// Whether the indexed row already carries a `supersedes` link. One primary
+/// key lookup, so the no-link store path stays O(1).
+fn index_has_supersedes_links(
+    conn: &Connection,
+    memory_id: &str,
+) -> std::result::Result<bool, atlas_store_markdown::MarkdownError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT links_json FROM memory_index WHERE id = ?1",
+            [memory_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| atlas_store_markdown::MarkdownError::InvalidValue {
             field: "index".to_owned(),
             message: error.to_string(),
-        }
-    })?;
-    Ok(())
+        })?;
+    Ok(raw
+        .and_then(|json| serde_json::from_str::<Vec<MemoryLink>>(&json).ok())
+        .map(|links| {
+            links
+                .iter()
+                .any(|link| link.relation == RELATION_SUPERSEDES)
+        })
+        .unwrap_or(false))
 }
 
 fn normalize_links(links: &[MemoryLink]) -> Vec<MemoryLink> {

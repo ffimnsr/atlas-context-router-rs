@@ -295,12 +295,16 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
     exclude_tests = bool(ctx.get("exclude_tests"))
 
     truth = load_truth(truth_dir)
+    print(f"[codegraph] truth: {len(truth['edges'])} edges from {truth_dir}",
+          flush=True)
     db = str(Path(ctx["work_dir"]) / "codegraph-worldtree.db")
     cli = AtlasCli(binary=ctx["atlas"], repo=repo, db=db,
                    timeout_s=ctx.get("timeout_s", 7200),
                    debug=ctx.get("debug", False))
     if not ctx.get("skip_build"):
+        print(f"[codegraph] building graph for {repo}", flush=True)
         cli.build()
+    print("[codegraph] loading graph snapshot", flush=True)
     snapshot = atlas_db.load_snapshot(db)
 
     if ctx.get("export_atlas_edges"):
@@ -309,6 +313,7 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
                 "path": out}
 
     atlas = atlas_edges(snapshot, exclude_tests)
+    print(f"[codegraph] scoring {len(atlas)} atlas edges", flush=True)
     result = score(truth, atlas, exclude_tests)
     snapshot_counts = snapshot.counts()
 

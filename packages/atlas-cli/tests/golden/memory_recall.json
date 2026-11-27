@@ -25,7 +25,7 @@
         "superseded_by": null
       },
       "relevance_score": 2,
-      "recall_score": 0.3905710033740822,
+      "recall_score": 0.4064289966259178,
       "ranking": {
         "topic_match": "body",
         "topic_match_tier": 2,
@@ -34,7 +34,7 @@
         "source_backed": true,
         "superseded": false,
         "age_days": 0,
-        "origin_score": 0.04678500562347033,
+        "origin_score": 0.07321499437652967,
         "time_score": 1.0,
         "importance_score": 0.75,
         "recall_path": "primary"

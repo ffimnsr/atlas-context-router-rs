@@ -68,8 +68,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser = sub.add_parser("run", help="run one or more suites")
     run_parser.add_argument("--suite", default="all",
                             help="all (default) or " + "|".join(sorted(SUITES)))
-    run_parser.add_argument("--n", type=int, default=0,
-                            help="question/item cap (0 = all; locomo default 300)")
+    run_parser.add_argument("--n", type=int, default=None,
+                            help="question/item cap (omit = suite default; "
+                                 "0 = all; locomo default 300, longmemeval 50)")
     run_parser.add_argument("--topk", type=int, default=10)
     run_parser.add_argument("--seed", type=int, default=42)
     run_parser.add_argument("--timeout", type=int, default=900,
@@ -84,6 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--hybrid", action="store_true",
                             help="use hybrid recall where supported "
                                  "(requires an embedding backend)")
+    # locomo
+    run_parser.add_argument("--locomo-ingest-surface", default="mcp",
+                            choices=["mcp", "cli"],
+                            help="memory ingest surface: persistent MCP stdio "
+                                 "session (default, fast) or one CLI process per "
+                                 "turn (slow)")
     # crosstool
     run_parser.add_argument("--crosstool-repo", default="")
     run_parser.add_argument("--crosstool-ref", default="")
@@ -139,20 +146,17 @@ def context_from_args(args: argparse.Namespace) -> dict[str, Any]:
         "force_datasets": args.force_datasets,
         "with_qa": args.with_qa,
     }
-    # suite defaults (apply under --suite all as well, so a full run keeps
-    # the graphify sample sizes instead of the whole dataset)
+    # None means "suite default" (locomo 300, longmemeval 50); 0 means all.
+    # Applied per suite so `--suite all` keeps the graphify sample sizes
+    # instead of letting one suite's default leak into the other.
     ctx["n"] = args.n
-    if args.n == 0 and args.suite in ("all", "locomo"):
-        ctx["n"] = 300      # graphify BENCHMARKS.md LOCOMO sample size
-    if args.n == 0 and args.suite in ("all", "longmemeval"):
-        ctx["n"] = 50       # graphify LongMemEval-S English subset size
     # pass-through suite flags
     for key in ("crosstool_repo", "crosstool_ref", "crosstool_url",
                 "crosstool_data", "verify_anchors", "baseline", "agent",
                 "agent_max_turns", "codegraph_repo", "truth_dir",
                 "exclude_tests", "skip_build", "export_atlas_edges",
                 "rag_dataset", "max_docs", "perf_repo", "perf_source_repo",
-                "perf_queries", "mcp_latency"):
+                "perf_queries", "mcp_latency", "locomo_ingest_surface"):
         ctx[key] = getattr(args, key)
 
     if args.with_qa:
@@ -269,6 +273,32 @@ def _headline(name: str, report: dict[str, Any]) -> str:
     return json.dumps(report)[:120]
 
 
+def _describe_ctx(name: str, ctx: dict[str, Any]) -> str:
+    """One-line run configuration so progress output is self-explanatory."""
+    if name in ("locomo", "longmemeval"):
+        n = ctx.get("n")
+        return (f"n={'all' if n == 0 else n if n is not None else 'suite-default'}"
+                f" topk={ctx.get('topk')} seed={ctx.get('seed')}"
+                f" qa={'on' if ctx.get('with_qa') else 'off'}"
+                f" surface={ctx.get('locomo_ingest_surface', 'mcp')}")
+    if name == "crosstool":
+        return (f"repo={ctx.get('crosstool_repo') or 'default'}"
+                f" baseline={bool(ctx.get('baseline'))}"
+                f" agent={bool(ctx.get('agent'))}")
+    if name == "codegraph":
+        return (f"repo={ctx.get('codegraph_repo')}"
+                f" truth={ctx.get('truth_dir')}"
+                f" exclude_tests={bool(ctx.get('exclude_tests'))}")
+    if name == "rag":
+        return (f"dataset={ctx.get('rag_dataset')}"
+                f" topk={ctx.get('topk')}"
+                f" qa={'on' if ctx.get('with_qa') else 'off'}")
+    if name == "perf":
+        return (f"repo={ctx.get('perf_repo') or ctx.get('perf_source_repo')}"
+                f" queries={ctx.get('perf_queries')}")
+    return ""
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     ctx = context_from_args(args)
     names = resolve_suites(args.suite)
@@ -278,16 +308,19 @@ def cmd_run(args: argparse.Namespace) -> int:
     # Fresh scratch per run: memory suites re-ingest from zero so reruns
     # cannot double-store turns and silently deflate recall.
     ctx["run_id"] = run_dir.name
+    print(f"run dir: {run_dir}", flush=True)
+    print(f"atlas  : {args.atlas}", flush=True)
 
     reports: dict[str, Any] = {}
     failed = 0
     for name in names:
         ok, why = suite_available(name, ctx)
         if not ok:
-            print(f"[{name}] skipped: {why}")
+            print(f"[{name}] skipped: {why}", flush=True)
             reports[name] = {"skipped": why}
             continue
-        print(f"[{name}] running ...")
+        detail = _describe_ctx(name, ctx)
+        print(f"[{name}] running: {detail}", flush=True)
         started = time.monotonic()
         try:
             report = load(name)(ctx)
@@ -295,7 +328,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             report["suite_seconds"] = round(time.monotonic() - started, 3)
             write_json(run_dir / f"{name}.json", report)
             reports[name] = report
-            print(f"[{name}] done in {report['suite_seconds']}s")
+            headline = _headline(name, report)
+            print(f"[{name}] done in {report['suite_seconds']}s {headline}",
+                  flush=True)
         except Exception as exc:  # noqa: BLE001 - report and continue
             failed += 1
             detail = traceback.format_exc(limit=4) if args.debug else str(exc)

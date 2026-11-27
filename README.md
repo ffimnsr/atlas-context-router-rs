@@ -237,6 +237,27 @@ The JSON ledger records `raw_tokens`, `context_tokens`, payload bytes, hit
 counts, wall time, and the aggregate reduction percentage, so regressions can
 be compared across commits.
 
+### External benchmark harness
+
+`benchmarks/` carries reproducible suites for LOCOMO, LongMemEval,
+cross-tool retrieval, codegraph edge accuracy, RAG, and build/query
+performance. Every run uses a scratch repo and scratch DB; deterministic
+suites need no model or key. See
+[`benchmarks/README.md`](benchmarks/README.md) for datasets, fairness rules,
+and the verified output contract.
+
+Latest LOCOMO reference run (2026-11-27, `target/release/atlas`, n=300, seed
+42, top-10, turn-granularity lexical recall):
+
+| System / config | recall@10 |
+|---|---|
+| Atlas `memory recall` | **0.597** |
+| graphify (published, graph-expand) | 0.497 |
+| BM25 baseline (graphify harness) | 0.362 |
+
+QA accuracy was not graded because no reader/judge model was configured;
+pass `--with-qa` plus an OpenAI-compatible endpoint to produce that row.
+
 ## Project Policy and Maintenance
 
 Repository workflow and support docs live at the root:

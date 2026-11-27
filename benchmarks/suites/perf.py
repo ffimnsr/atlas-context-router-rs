@@ -98,26 +98,37 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
     seed = ctx.get("seed", 42)
 
     # 1. fresh build -------------------------------------------------------
+    print(f"[perf] fresh build of {repo}", flush=True)
     build_args = cli.base_args() + ["build", "--no-backup"]
     build_seconds, peak_kb = _peak_rss_kb(atlas, build_args[1:], repo)
     counts = atlas_db.counts_only(db)
+    print(f"[perf] build done in {build_seconds:.1f}s "
+          f"({counts.get('nodes', 0)} nodes, {counts.get('edges', 0)} edges)",
+          flush=True)
 
     # 2. query latency ------------------------------------------------------
     names = sample_query_names(db, n_queries, seed)
     query_ms: list[float] = []
     context_ms: list[float] = []
-    for name in names:
+    print(f"[perf] timing {len(names)} query/context calls", flush=True)
+    for index, name in enumerate(names, start=1):
         result = cli.query_json(name, limit=10, check=False)
         query_ms.append(result.duration_ms)
         result = cli.context_json(name, check=False)
         context_ms.append(result.duration_ms)
+        if index % max(1, len(names) // 10) == 0 or index == len(names):
+            print(f"[perf] query {index}/{len(names)}", flush=True)
 
     # 3. incremental update vs fresh rebuild -------------------------------
+    print("[perf] measuring incremental update drift", flush=True)
     drift: dict[str, Any] = _incremental_drift(cli, repo, atlas, db, ctx)
+    print("[perf] drift done: edges_missing_vs_fresh="
+          f"{drift.get('edges_missing_vs_fresh')}", flush=True)
 
     # 4. MCP tool latency (optional) ---------------------------------------
     mcp: dict[str, Any] = {"skipped": "pass --mcp-latency to enable"}
     if ctx.get("mcp_latency"):
+        print("[perf] timing MCP tool latency", flush=True)
         mcp = _mcp_latency(ctx, repo, db, names)
 
     report = {

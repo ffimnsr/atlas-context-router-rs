@@ -228,6 +228,32 @@ fn supersedes_cycle_is_deterministic() {
 }
 
 #[test]
+fn removing_supersedes_link_clears_superseded_by() {
+    let (_dir, store) = open_store(16, 1024);
+    seed(&store, "old", "old fact", "remove-link");
+    seed(&store, "new", "new fact", "remove-link");
+    let mut newer = super::markdown_memory::load_by_id(&store.markdown, "/repo", "new")
+        .unwrap()
+        .unwrap();
+    newer.links.push(MemoryLink {
+        id: "old".to_owned(),
+        relation: "supersedes".to_owned(),
+    });
+    super::markdown_memory::write_existing_record(&store.markdown, &store.conn, &newer).unwrap();
+    let older = super::markdown_memory::load_by_id(&store.markdown, "/repo", "old")
+        .unwrap()
+        .unwrap();
+    assert_eq!(older.superseded_by.as_deref(), Some("new"));
+
+    newer.links.clear();
+    super::markdown_memory::write_existing_record(&store.markdown, &store.conn, &newer).unwrap();
+    let older = super::markdown_memory::load_by_id(&store.markdown, "/repo", "old")
+        .unwrap()
+        .unwrap();
+    assert_eq!(older.superseded_by, None);
+}
+
+#[test]
 fn single_member_group_is_a_noop() {
     let (_dir, store) = open_store(16, 1024);
     seed(&store, "solo", "only fact", "solo");

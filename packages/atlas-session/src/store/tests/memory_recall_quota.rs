@@ -74,6 +74,56 @@ fn fts_matches_non_adjacent_tokens() {
 }
 
 #[test]
+fn recall_backfills_primary_when_auxiliary_path_is_empty() {
+    let (_dir, store) = open_store(16, 1024);
+    for index in 0..12 {
+        seed_memory(
+            &store,
+            &format!("backfill-{index}"),
+            "2026-01-01T00:00:00Z",
+            "alpha beta gamma delta",
+            "backfill",
+            MemoryImportance::Normal,
+            MemoryScope::Project,
+        );
+    }
+
+    let hits = recall(&store, "alpha beta", &cli_viewer(), 10);
+    assert_eq!(hits.len(), 10, "primary results must backfill the quota");
+    assert!(hits.iter().all(|hit| hit.ranking.recall_path == "primary"));
+}
+
+#[test]
+fn bm25_candidates_beat_insertion_order_for_equal_recency() {
+    let (_dir, store) = open_store(16, 1024);
+    seed_memory(
+        &store,
+        "weak",
+        "2026-01-01T00:00:00Z",
+        "widget appears once",
+        "rank",
+        MemoryImportance::Normal,
+        MemoryScope::Project,
+    );
+    seed_memory(
+        &store,
+        "strong",
+        "2026-01-01T00:00:00Z",
+        "widget widget widget repeated match",
+        "rank",
+        MemoryImportance::Normal,
+        MemoryScope::Project,
+    );
+
+    let hits = recall(&store, "widget", &cli_viewer(), 10);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(
+        hits[0].memory.id, "strong",
+        "higher BM25 candidate must rank first"
+    );
+}
+
+#[test]
 fn freshness_and_composite_scores_are_bounded() {
     assert_eq!(time_score(1, 1), 1.0);
     assert!(time_score(31, 1) < 1.0);

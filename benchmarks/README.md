@@ -23,6 +23,12 @@ python3 benchmarks/benchmark.py run --suite locomo --n 300
 python3 benchmarks/benchmark.py run --suite longmemeval --n 50
 python3 benchmarks/benchmark.py run --suite perf --perf-repo /tmp/requests-clone
 
+# LOCOMO ingest is one MCP memory_store call per turn. Keep the scratch
+# repo on tmpfs to avoid ~1 s/write fsync stalls on some disks:
+python3 benchmarks/benchmark.py --work /dev/shm/atlas-bench \
+    run --suite locomo --n 300
+```
+
 # 3. QA accuracy needs one OpenAI-compatible model for reader + judge
 export ATLAS_BENCH_LLM_BASE_URL=https://api.moonshot.ai/v1
 export ATLAS_BENCH_LLM_API_KEY=...
@@ -39,7 +45,35 @@ python3 benchmarks/benchmark.py run --suite all
 ```
 
 Results land in `benchmarks/results/run-<UTC timestamp>/` as one JSON ledger
-per suite plus `summary.json` with headline metrics.
+per suite plus `summary.json` with headline metrics. Suites print phase
+progress with counts, elapsed time, and the current item so a long ingest
+is distinguishable from a hang. `--n` omitted means the suite default
+(locomo 300, longmemeval 50); `--n 0` means every question in the dataset.
+
+## Reference run: LOCOMO (2026-11-27)
+
+Command (scratch repo on tmpfs; dataset in `benchmarks/datasets/`):
+
+```bash
+python3 benchmarks/benchmark.py \
+    --atlas target/release/atlas --work /dev/shm/atlas-bench-work \
+    run --suite locomo --n 300 --topk 10 --seed 42
+```
+
+| Metric | Value |
+| --- | --- |
+| recall@10 (all sampled questions) | **0.5969** |
+| recall@10 (questions with a gold answer) | 0.6012 |
+| recall by category 1/2/3/4/5 | 0.327 / 0.721 / 0.289 / 0.685 / 0.583 |
+| ingest | 5,882 turns, 10 conversations, 218 s (MCP surface) |
+| recall | 300 questions, 105 s |
+| evidence ids unresolvable in upstream data | 2 |
+
+Published orientation points from graphify's harness: graph-expand 0.497,
+BM25 0.362, mem0 0.048. This Atlas row is turn-granularity lexical memory
+recall with the default configuration; it is not a QA-accuracy comparison
+and does not use embeddings. The ledger and per-question evidence are in
+`benchmarks/results/run-20261127T070150Z/`.
 
 ## Suites and what they scrutinize
 
@@ -71,6 +105,9 @@ Same rules as graphify's harness, kept so numbers stay auditable:
   `--llm-model` unless `--judge-model` overrides).
 - Deterministic by default: without `--with-qa` nothing calls a model and
   nothing needs a key. Ingest into Atlas memory costs zero LLM credits.
+  LOCOMO ingest defaults to one persistent MCP stdio server
+  (`--locomo-ingest-surface mcp`); pass `cli` to compare the one-process-
+  per-turn path.
 - Fixed sample: locomo n=300 and longmemeval n=50, seed 42, matching the
   graphify sample sizes.
 - Every run writes a per-suite JSON ledger including token usage when LLM
@@ -148,6 +185,15 @@ These are separate harnesses; recipes for wiring Atlas in:
 The harness parses these exact shapes, verified against the CLI source
 (`packages/atlas-cli/src/commands/mod.rs::json_envelope` and the command
 implementations), so parsers cannot silently score zero:
+
+- LOCOMO `conversation` is a dict of `session_<n>` turn lists (not a flat
+  list); turn ids come from `dia_id`, conversation ids from `sample_id`,
+  and packed evidence strings (`"D8:6; D9:17"`) are split, deduped, and
+  zero-padding-normalized. Unresolvable gold evidence is reported as
+  `evidence_unresolvable` rather than silently lowering recall.
+- LOCOMO category 5 (adversarial) rows count toward recall but carry no
+  gold answer, so they never enter QA accuracy; `recall_by_category` and
+  `recall_answerable_at_k_mean` expose both views.
 
 - every `--json` command prints `{schema_version, command, data}`;
   the harness unwraps `data` and falls back to bracket-scan parsing;

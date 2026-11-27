@@ -18,6 +18,7 @@ from typing import Any
 from lib import datasets, metrics
 from lib.atlas_cli import AtlasCli
 from lib.judge import LlmClient, judge_key_facts
+from lib.progress import Progress
 
 JUDGE_SCALE = {"missing": 0.0, "partial": 2.0, "covered": 4.0}
 
@@ -151,7 +152,7 @@ def recall_contexts(cli: AtlasCli, question: str, topic: str,
 def run(ctx: dict[str, Any]) -> dict[str, Any]:
     which: str = ctx.get("rag_dataset", "financebench")
     topk: int = ctx.get("topk", 5)
-    max_questions: int = ctx.get("n", 0)
+    max_questions: int = ctx.get("n") or 0
     scratch = (Path(ctx["scratch_dir"]) / ctx.get("run_id", "")
                / f"rag-{which}-repo")
     scratch.mkdir(parents=True, exist_ok=True)
@@ -188,13 +189,21 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
 
     ingest_started = time.monotonic()
     chunks_stored = 0
-    for doc in usable:
+    print(f"[rag] ingesting {len(usable)} documents as memory chunks",
+          flush=True)
+    doc_progress = Progress("rag ingest", len(usable), every_pct=10)
+    doc_progress.start()
+    for index, doc in enumerate(usable, start=1):
         chunks_stored += ingest_doc(cli, doc)
+        doc_progress.update(index, f"{chunks_stored} chunks")
     ingest_seconds = time.monotonic() - ingest_started
+    doc_progress.done(f"{chunks_stored} chunks")
 
     llm: LlmClient | None = ctx.get("llm") if ctx.get("with_qa") else None
     rows: list[dict[str, Any]] = []
     latencies: list[float] = []
+    qa_progress = Progress("rag questions", len(questions), every_pct=10)
+    qa_progress.start(f"dataset={which}, top-{topk}")
     for question in questions:
         doc = doc_by_id.get(question["doc_id"])
         if doc is None:
@@ -221,6 +230,8 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
             row["accuracy_0_4"] = judge_04
             row["accuracy_normalized"] = judge_04 / 4.0
         rows.append(row)
+        qa_progress.update(len(rows), question["question"][:60])
+    qa_progress.done(f"{len(rows)} answered")
 
     report: dict[str, Any] = {
         "suite": "rag",

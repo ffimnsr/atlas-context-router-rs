@@ -87,7 +87,8 @@ SPECS: dict[str, DatasetSpec] = {
 
 
 def datasets_root(base: str) -> str:
-    return os.path.join(base, "datasets")
+    """Dataset root as given by ``--datasets-dir`` (default benchmarks/datasets)."""
+    return base
 
 
 def _sha256(path: str) -> str:

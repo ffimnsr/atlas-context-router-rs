@@ -325,13 +325,17 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
                    timeout_s=ctx.get("timeout_s", 1800),
                    debug=ctx.get("debug", False))
     if not ctx.get("skip_build"):
+        print(f"[crosstool] building graph for {repo}", flush=True)
         cli.build()
+        print("[crosstool] build done", flush=True)
     per_query_limit = int(ctx.get("per_query_limit", 20))
 
     rows: list[dict[str, Any]] = []
     coverages: list[float] = []
     started = time.monotonic()
-    for question in spec["questions"]:
+    for index, question in enumerate(spec["questions"], start=1):
+        print(f"[crosstool] question {index}/{len(spec['questions'])} "
+              f"{question['id']}", flush=True)
         hits = collect_hits(cli, question.get("queries", [question["id"]]),
                             per_query_limit)
         covered = [f["id"] for f in question["key_facts"]
@@ -364,6 +368,7 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
     }
 
     if ctx.get("baseline"):
+        print("[crosstool] computing grep baseline", flush=True)
         report["baseline_grep_coverage"] = baseline_coverage(spec, repo)
 
     if ctx.get("agent"):

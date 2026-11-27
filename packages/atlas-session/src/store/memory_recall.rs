@@ -97,29 +97,34 @@ pub(super) fn recall_memories_with_policy(
     )?;
 
     let primary_quota = primary_quota_limit(limit, policy.primary_quota_ratio);
-    primary.truncate(primary_quota);
+    let aux_quota = limit.saturating_sub(primary_quota);
 
     let mut seen = primary
         .iter()
         .map(|hit| hit.memory.id.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    let remaining = limit.saturating_sub(primary.len());
-    if remaining > 0 {
-        let auxiliary = auxiliary_recall(
+    let mut auxiliary = Vec::new();
+    if aux_quota > 0 {
+        auxiliary = auxiliary_recall(
             conn,
             repo_root,
             query,
             filter,
             shared_only,
             viewer,
-            remaining,
+            aux_quota,
             policy,
             &seen,
         )?;
-        for hit in auxiliary {
-            if seen.insert(hit.memory.id.clone()) {
-                primary.push(hit);
-            }
+    }
+    // The quota reserves slots for the auxiliary path; when that path has no
+    // hits the primary path must backfill them instead of returning fewer
+    // than the caller's limit.
+    let primary_keep = limit.saturating_sub(auxiliary.len());
+    primary.truncate(primary_keep);
+    for hit in auxiliary {
+        if seen.insert(hit.memory.id.clone()) {
+            primary.push(hit);
         }
     }
 
@@ -259,6 +264,7 @@ fn run_primary_query(
     append_visibility_clause(&mut sql, &mut params, shared_only, viewer);
     sql.push_str(concat!(
         " ORDER BY match_tier ASC,",
+        " bm25(memory_index_fts) ASC,",
         " CASE m.importance WHEN 'critical' THEN 0 WHEN 'high' THEN 1",
         " WHEN 'normal' THEN 2 ELSE 3 END ASC,",
         " CASE m.scope WHEN 'global' THEN 0 WHEN 'project' THEN 1",
@@ -489,12 +495,14 @@ fn origin_score(
         .clamp(BODY_ORIGIN_FLOOR, 1.0)
 }
 
-/// FTS5 `bm25()` is negative and lower is better; map it into `0..=1`.
+/// FTS5 `bm25()` is negative and more negative is better; map it into
+/// `0..=1` while preserving that direction.
 fn normalize_bm25(raw: f64) -> f64 {
     if !raw.is_finite() || raw >= 0.0 {
         return 0.0;
     }
-    1.0 / (1.0 + raw.abs())
+    let weight = raw.abs();
+    weight / (1.0 + weight)
 }
 
 /// `S_time`: inside the freshness window the score is 1.0.

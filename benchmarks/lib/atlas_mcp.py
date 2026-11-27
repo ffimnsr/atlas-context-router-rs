@@ -13,6 +13,7 @@ import os
 import subprocess
 import threading
 import time
+from collections import deque
 from queue import Empty, Queue
 from typing import Any
 
@@ -32,6 +33,7 @@ class McpSession:
         self.timeout_s = timeout_s
         self._proc: subprocess.Popen[str] | None = None
         self._responses: "Queue[dict[str, Any]]" = Queue()
+        self._stderr_tail: deque[str] = deque(maxlen=20)
         self._next_id = 1
         self.tools: list[dict[str, Any]] = []
         self.negotiated_version = ""
@@ -52,6 +54,8 @@ class McpSession:
         )
         reader = threading.Thread(target=self._read_loop, daemon=True)
         reader.start()
+        drain = threading.Thread(target=self._drain_stderr, daemon=True)
+        drain.start()
         result = None
         last_error = None
         # rmcp negotiates the version; try newest first so a binary built
@@ -68,6 +72,7 @@ class McpSession:
             except McpError as exc:
                 last_error = exc
         if result is None:
+            self.stop()
             raise McpError(
                 "initialize failed for all protocol versions "
                 f"{PROTOCOL_VERSIONS}: {last_error}")
@@ -115,11 +120,25 @@ class McpSession:
         # Drain marker so blocked callers wake up.
         self._responses.put({"_closed": True})
 
+    def _drain_stderr(self) -> None:
+        """Keep the stderr pipe empty so a chatty server cannot deadlock."""
+        assert self._proc is not None and self._proc.stderr is not None
+        try:
+            for line in self._proc.stderr:
+                self._stderr_tail.append(line.rstrip())
+        except Exception:
+            pass
+
     def _send(self, payload: dict[str, Any]) -> None:
         if self._proc is None or self._proc.stdin is None:
             raise McpError("MCP session not started")
-        self._proc.stdin.write(json.dumps(payload) + "\n")
-        self._proc.stdin.flush()
+        try:
+            self._proc.stdin.write(json.dumps(payload) + "\n")
+            self._proc.stdin.flush()
+        except (BrokenPipeError, ValueError) as exc:
+            tail = "\n".join(self._stderr_tail) or "(no stderr)"
+            raise McpError(
+                f"MCP server closed the transport: {tail[-800:]}") from exc
 
     def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         self._send({"jsonrpc": "2.0", "method": method,
