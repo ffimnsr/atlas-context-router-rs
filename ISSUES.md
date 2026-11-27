@@ -437,6 +437,146 @@ Rules:
 
 ---
 
+### Code-Graph Accuracy Patch
+
+Plan: [`docs/PLAN-CODEGRAPH-ACCURACY.md`](docs/PLAN-CODEGRAPH-ACCURACY.md)
+
+Scope: reach parity or better with every published code-graph tool on the
+frozen codegraph-bench B1 answer keys (`data-v1`) by registering the seven
+already-implemented bundled parsers, emitting resolved import and heritage
+edges, resolving Java imports, deepening PY/TS call resolution, and making an
+explicit `--repo` path authoritative — without editing truth keys, fixtures,
+scoring rules, or existing MCP contracts.
+
+Target: no subject repo and no scored relation sits below the best published
+tool for that cell (`docs/PLAN-CODEGRAPH-ACCURACY.md` §4.1 and §4.2). Parity
+is the floor; the better target is parity + 0.02 (or the best-per-repo
+envelope for the aggregate). A missed cell is a release blocker with
+per-relation evidence, never a footnote and never fixed by a fixture edit.
+
+Rules:
+
+- truth keys and benchmark fixtures are frozen; no scorer, threshold, or
+  fixture edits to raise a score; headline numbers stay the default view
+  (tests included)
+- plan §2 is the design source; this checklist is execution status
+- resolution is deterministic and precision-first: emit only on a unique
+  target, sort candidates, never guess across ambiguity
+- new edges are additive; existing `file -> import-node` scaffolding edges
+  stay, and every new pass deletes its own tier prefix before re-emitting
+- new passes run on build, update, and watch for the full repo file set, so
+  unchanged importers refresh when a target symbol appears
+- keep every touched module below 1,000 LOC; split `call_resolution.rs`,
+  `registry.rs`, and the new passes before growing them
+- no LLM, network, embeddings, or new dependencies; all grammars are already
+  declared in `packages/atlas-parser/Cargo.toml`
+- `query_graph` output stays byte-stable; new edges only add to graph
+  traversal, impact, and stats
+- import/heritage tiers are new strings mapped in `provenance_label`; do not
+  rewrite existing tier strings or add a label column
+- benchmark harness changes are limited to correctness (work-dir creation,
+  honest progress counts, diagnostics tooling)
+
+#### Phase 0 — Baseline lock and miss diagnostics
+
+- [ ] record the per-repo baseline table from plan §1 for all 9 subjects, including the calls-only aggregate (P 0.777 / R 0.455 / F1 0.573)
+- [ ] verify the frozen truth checksum `c3b0edb9…` and the pins in `benchmarks/scripts/codegraph_all.sh` before any run
+- [ ] keep the already-applied harness fixes (`codegraph.py` work-dir creation, real grouped-edge count) and add the frozen-fixture statement to `benchmarks/README.md`
+- [ ] add `benchmarks/scripts/codegraph_all.sh` running the 9 subjects from pinned checkouts with per-repo JSON and one aggregate table
+- [ ] add `benchmarks/scripts/codegraph_misses.py` classifying false negatives as `no_edge_from_src`, `dangling_target`, `wrong_target`, or `same_name_other_file`, printing top 20 per category
+- [ ] capture FN category counts for django, excalidraw, pipeshub-ts, and guava and record them in the plan baseline section
+- [ ] prove reruns on the unchanged release binary reproduce baseline micro F1 within ±0.005
+
+#### Phase 1 — Register bundled parsers
+
+- [ ] register `JavaParser`, `CppParser`, `CSharpParser`, `PhpParser`, `RubyParser`, `ScalaParser`, and `BashParser` in `ParserRegistry::with_defaults`
+- [ ] add `pub const EXTRACTOR_REVISION: u32 = 1` to each of the seven modules with a one-line reason comment
+- [ ] extend `language_cache_key()` and `language_revisions()` for the seven languages and keep `sql` external-profile-only
+- [ ] flip the registry negative tests to positive support assertions and keep an unsupported-extension negative
+- [ ] add per-language parse fixtures proving file/type/function nodes, imports, and same-file calls for the seven languages
+- [ ] report the new languages in `atlas status` parser revisions and `atlas doctor`, with tests
+- [ ] record tracked-file count, build seconds, and binary-size delta for the seven-repo supported set before/after
+- [ ] re-run spring-petclinic and guava; both must be non-zero and their calls F1 recorded
+
+#### Phase 2 — Import resolution edges
+
+- [ ] add `packages/atlas-engine/src/import_edges.rs` resolving every import binding to repo files and unique symbol targets, returning `{resolved_files, resolved_symbols, unresolved}` counts
+- [ ] emit `Imports` file→file edges with confidence 1.0 / tier `import_file` and file→symbol edges with confidence 0.95 / tier `import_symbol`
+- [ ] add one-level Python re-export following for `__init__.py` and reuse `follow_js_ts_reexports` for TS, with a visited set and depth bound
+- [ ] add `Store::delete_edges_by_tier_prefix_for_repo` and delete `import_` tiers before re-emitting in the same transaction
+- [ ] wire the pass into `build.rs`, `update.rs`, and watch after `refresh_owner_graphs` and before `reconcile_call_targets`
+- [ ] add `import_file` and `import_symbol` to `provenance_label` as `Extracted` with mapping tests
+- [ ] report resolved/unresolved import counts in build and update summaries (text and JSON)
+- [ ] add tests for python/TS/go/JS resolution, wildcard (file-only), ambiguous target (no edge), idempotent re-run, and deterministic ordering
+- [ ] re-run requests, django, pipeshub-py, excalidraw, pipeshub-ts, gin, client-go and record per-relation F1
+- [ ] phase gate: `IMPORTS_FROM` and `IMPORTS` at or above the plan §4.2 parity floors on requests, django, excalidraw, pipeshub-py, and pipeshub-ts; calls precision drop ≤ 0.02
+
+#### Phase 3 — Heritage edges
+
+- [ ] emit same-file `Extends` edges from Python class superclasses, resolving local class names only
+- [ ] emit `Extends`/`Implements` from JS/TS class extends, class implements, and interface extends clauses
+- [ ] emit `Extends`/`Implements` from Java `superclass` and `super_interfaces`
+- [ ] add `reconcile_heritage_targets` reusing import bindings and same-package lookup for cross-file bases, dropping unresolved targets and counting them
+- [ ] wire heritage reconcile into build, update, and watch next to call reconcile
+- [ ] add heritage tiers `heritage_same_file`, `heritage_import`, `heritage_same_package` to `provenance_label` with tests
+- [ ] add parser tests proving local-base edges and no dangling targets, and engine tests proving import-backed cross-file resolution
+- [ ] add a determinism test asserting identical heritage edges across two runs on a fixed graph
+- [ ] re-run the 7 supported repos and record heritage F1
+- [ ] phase gate: heritage at or above the plan §4.2 parity floors (requests ≥ 0.985, django ≥ 0.855, excalidraw ≥ 0.750, pipeshub-py ≥ 0.998; spring ≥ 0.800 and guava ≥ 0.901 re-checked in Phase 4); zero dangling heritage edges
+
+#### Phase 4 — Java resolution
+
+- [ ] add `resolve_java_import_files` for explicit, wildcard, and static imports with nested-type fallback to the owning type file
+- [ ] wire Java into `resolve_import_files` so the import-edge pass, call resolution, and heritage reconcile all use it
+- [ ] add tests for `import a.b.C`, `import a.b.*`, `import static`, nested types, and missing packages (no edge)
+- [ ] re-run spring-petclinic and guava without nested `.git` workarounds
+- [ ] phase gate: spring overall F1 ≥ 0.949 and guava overall F1 ≥ 0.789 (published parity), and Java calls/imports/heritage at or above their plan §4.2 floors
+
+#### Phase 5 — Calls resolution depth
+
+- [ ] attribute the Phase 0 FN categories to concrete root causes per strategy before changing code
+- [ ] add Python re-export following (bounded depth 3, visited set) and measure django before/after
+- [ ] resolve `self.m()` / `cls.m()` to the enclosing class method via `owner_class` metadata on emitted call edges
+- [ ] complete Python module-alias and package-`__init__` candidate coverage for `import a.b as m`
+- [ ] resolve constructor calls `Foo()` to the class node without double-emitting `__init__`
+- [ ] add explicit-annotation receiver narrowing for PY/TS parameters and locals that name a repo type; no inference beyond annotations
+- [ ] enforce the precision guard: reject any strategy that drops per-repo calls precision by more than 0.02
+- [ ] add unit tests per strategy plus a regression test proving import-backed targets are never replaced by weaker same-package guesses
+- [ ] phase gate: calls F1 at or above the published best on every calls-bearing repo (requests ≥ 0.926, django ≥ 0.825, excalidraw ≥ 0.824, gin ≥ 0.865, client-go ≥ 0.820, pipeshub-py ≥ 0.883, pipeshub-ts ≥ 0.869) with the precision guard respected
+
+#### Phase 6 — Repository root authority
+
+- [ ] use the resolved `repo` path directly in build, update, status, watch, docs, insights, and postprocess instead of re-running `find_repo_root`
+- [ ] add a CLI regression test proving `--repo <subdir>` inside a git repo records `repo_root == <subdir>` and repo-relative paths from that subdir
+- [ ] add a test proving no-`--repo` cwd git-root discovery is unchanged
+- [ ] re-run pipeshub-py and pipeshub-ts without nested `.git` workarounds and confirm path parity with truth
+- [ ] document the one-time rebuild note for subdir databases built through the old re-rooting
+
+#### Phase 7 — Full validation and publication
+
+- [ ] run all 9 subjects on the release binary and meet every floor in plan §4, or report per-relation gaps with evidence
+- [ ] prove repeated runs on unchanged graphs produce identical edge sets
+- [ ] run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo build --release` with the binary-size delta recorded
+- [ ] update `benchmarks/README.md` with the reproducible setup, pinned SHAs, frozen-truth checksum, and the published Atlas table
+- [ ] update `docs/architecture.md` (edge kinds, resolution passes), `README.md` benchmark section, and `CHANGELOG.md`
+- [ ] verify no fixture, truth-key, scorer, or threshold file changed across the patch
+
+#### Patch completion criteria
+
+- [ ] all 9 codegraph-bench subjects run from pinned checkouts with reproduced truth checksums and per-relation output
+- [ ] plan completed against the frozen fixtures with every repo at or above its parity floor in plan §4.1 and every scored relation at or above its plan §4.2 floor, or each miss reported as a blocker with fp/fn samples
+- [ ] spring-petclinic ≥ 0.949 and guava ≥ 0.789 overall F1 (best published tool parity)
+- [ ] `IMPORTS_FROM` and `IMPORTS` at or above the best published per-repo F1 on requests, django, excalidraw, pipeshub-py, and pipeshub-ts
+- [ ] heritage at or above the best published per-repo F1 on requests, django, excalidraw, spring-petclinic, guava, and pipeshub-py
+- [ ] calls at or above the best published per-repo F1 on every calls-bearing repo with calls precision ≥ 0.75
+- [ ] all-9 micro F1 ≥ 0.842 (parity with the best published tool) and the 0.858 best-per-repo envelope reported as the better target
+- [ ] `--repo <subdir>` indexes from that subdir and matches truth paths without a nested `.git`
+- [ ] import and heritage passes are idempotent, deterministic, wired into build/update/watch, and reported in build summaries
+- [ ] workspace fmt, clippy, and tests pass and the release binary-size delta is recorded
+- [ ] README, architecture docs, CHANGELOG, and benchmark README match the shipped surfaces, and no benchmark fixture or scorer changed
+
+---
+
 ## Additional Backlog
 
 - [ ] add CI-visible parser cache hit-ratio metric and fail when cache reuse drops below configured threshold

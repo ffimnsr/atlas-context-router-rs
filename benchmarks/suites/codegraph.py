@@ -297,7 +297,11 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
     truth = load_truth(truth_dir)
     print(f"[codegraph] truth: {len(truth['edges'])} edges from {truth_dir}",
           flush=True)
-    db = str(Path(ctx["work_dir"]) / "codegraph-worldtree.db")
+    # The db lives under the work dir; a missing parent surfaces as a bogus
+    # "store is physically corrupt" error from the CLI. Create it up front.
+    work_dir = Path(ctx["work_dir"])
+    work_dir.mkdir(parents=True, exist_ok=True)
+    db = str(work_dir / "codegraph-worldtree.db")
     cli = AtlasCli(binary=ctx["atlas"], repo=repo, db=db,
                    timeout_s=ctx.get("timeout_s", 7200),
                    debug=ctx.get("debug", False))
@@ -313,7 +317,8 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
                 "path": out}
 
     atlas = atlas_edges(snapshot, exclude_tests)
-    print(f"[codegraph] scoring {len(atlas)} atlas edges", flush=True)
+    print(f"[codegraph] scoring {sum(len(g) for g in atlas['groups'].values())} "
+          "atlas edges", flush=True)
     result = score(truth, atlas, exclude_tests)
     snapshot_counts = snapshot.counts()
 
