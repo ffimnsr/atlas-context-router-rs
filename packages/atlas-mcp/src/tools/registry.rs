@@ -250,6 +250,7 @@ fn tool_output_schema_for(name: &str) -> Option<Value> {
         "db_check" => Some(db_check_output_schema()),
         "debug_graph" => Some(debug_graph_output_schema()),
         "query_graph" => Some(query_graph_output_schema()),
+        "ask_graph" => Some(ask_graph_output_schema()),
         "batch_query_graph" => Some(batch_query_graph_output_schema()),
         "explain_query" => Some(explain_query_output_schema()),
         "analyze_architecture" => Some(insight_report_output_schema()),

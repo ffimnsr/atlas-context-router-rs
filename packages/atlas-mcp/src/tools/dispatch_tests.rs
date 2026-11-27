@@ -273,6 +273,7 @@ fn schema_test_args(
             json!({"namespace": "mcp", "tool_name": "query_graph", "output_format": "json"})
         }
         "query_graph" => json!({"text": "greet", "output_format": "json"}),
+        "ask_graph" => json!({"question": "greet", "output_format": "json"}),
         "batch_query_graph" => {
             json!({"items": [{"text": "greet"}], "output_format": "json"})
         }

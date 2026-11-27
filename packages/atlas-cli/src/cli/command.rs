@@ -52,6 +52,10 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
 
+        /// Skip the automatic pre-write worldtree.db backup.
+        #[arg(long)]
+        no_backup: bool,
+
         /// Build one registered repo by stable repo id.
         #[arg(long, conflicts_with = "all_repos")]
         repo_id: Option<String>,
@@ -87,6 +91,10 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
 
+        /// Skip the automatic pre-write worldtree.db backup.
+        #[arg(long)]
+        no_backup: bool,
+
         /// Update one registered repo by stable repo id.
         #[arg(long, conflicts_with_all = ["all_repos", "affected_repos"])]
         repo_id: Option<String>,
@@ -98,6 +106,17 @@ pub enum Command {
         /// Update only enabled repos with detected changes.
         #[arg(long)]
         affected_repos: bool,
+    },
+
+    /// Back up Atlas SQLite databases with a verified online snapshot.
+    Backup {
+        /// Which database to back up: worldtree, context, session, or all.
+        #[arg(long, default_value = "worldtree", value_parser = ["worldtree", "context", "session", "all"])]
+        db: String,
+
+        /// Backups to keep (1-2; values above 2 are clamped to 2).
+        #[arg(long, default_value_t = 2)]
+        keep: usize,
     },
 
     /// Show database status and graph statistics.
@@ -128,6 +147,37 @@ pub enum Command {
         /// Detect changes for all enabled registered repos.
         #[arg(long)]
         all_repos: bool,
+    },
+
+    /// Ask a natural-language question and get a deterministic, token-budgeted
+    /// subgraph (seeds, nodes, edges, rendered text).
+    Ask {
+        /// Natural-language question about the repository.
+        question: String,
+
+        /// Traversal order: bfs or dfs.
+        #[arg(long, default_value = "bfs", value_parser = ["bfs", "dfs"])]
+        mode: String,
+
+        /// Maximum traversal depth (1-6).
+        #[arg(long, default_value_t = 3)]
+        depth: u32,
+
+        /// Approximate token budget for the rendered answer.
+        #[arg(long, default_value_t = 2000)]
+        budget: usize,
+
+        /// Edge kind to traverse (repeatable).
+        #[arg(long = "edge-kind")]
+        edge_kinds: Vec<String>,
+
+        /// Explicit seed symbol (qualified name, unique name, or file path; repeatable).
+        #[arg(long = "seed")]
+        seeds: Vec<String>,
+
+        /// Keep docs and test nodes at full score.
+        #[arg(long)]
+        no_doc_demotion: bool,
     },
 
     /// Search the code graph by keyword.

@@ -17,7 +17,7 @@
       "public_exported_boost": 2.0,
       "raw_score": 0.0
     },
-    "score": 0.0,
-    "sig": "(name: &str)"
+    "sig": "(name: &str)",
+    "score": 0.0
   }
 ]

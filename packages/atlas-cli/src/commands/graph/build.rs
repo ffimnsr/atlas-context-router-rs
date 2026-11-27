@@ -80,9 +80,20 @@ pub fn run_build(cli: &Cli) -> Result<()> {
             dry_run,
             repo_id,
             all_repos,
+            ..
         } => (*fail_fast, *dry_run, repo_id.clone(), *all_repos),
         _ => unreachable!(),
     };
+    let no_backup = matches!(
+        &cli.command,
+        Command::Build {
+            no_backup: true,
+            ..
+        }
+    );
+    if no_backup {
+        eprintln!("Backup skipped (--no-backup)");
+    }
     let repo = resolve_repo(cli)?;
     let mut adapter = CliAdapter::open(&repo);
     if let Some(ref mut a) = adapter {
@@ -168,6 +179,7 @@ pub fn run_build(cli: &Cli) -> Result<()> {
                 source_repo_id: Some(source_repo_id.clone()),
                 namespace_qualified_names: false,
                 external_parsers: config.parsers.external.clone(),
+                backup: super::backup_policy(&config, no_backup),
             },
         );
 
@@ -268,6 +280,9 @@ pub fn run_build(cli: &Cli) -> Result<()> {
                     "call_target_reconcile_failures": summary.call_target_reconcile_failures,
                     "nodes_inserted": summary.nodes_inserted,
                     "edges_inserted": summary.edges_inserted,
+                    "mention_resolved": summary.mention_resolved,
+                    "mention_ambiguous": summary.mention_ambiguous,
+                    "backup": summary.backup,
                     "warnings": summary.warnings,
                     "budget": summary.budget,
                     "budget_counters": summary.budget_counters,
@@ -329,6 +344,11 @@ pub fn run_build(cli: &Cli) -> Result<()> {
             }
             print_summary_value("Nodes inserted", summary.nodes_inserted);
             print_summary_value("Edges inserted", summary.edges_inserted);
+            print_summary_value("Doc mentions", summary.mention_resolved);
+            print_summary_value("Mention ambiguity", summary.mention_ambiguous);
+            if let Some(backup) = &summary.backup {
+                print_summary_value("Backup", &backup.path);
+            }
             if let Some(reason) = &summary.budget_counters.budget_stop_reason {
                 print_summary_value("Budget stop reason", reason);
             }
@@ -420,6 +440,16 @@ fn run_registered_builds(
         ..MultiRepoBudgetAggregate::default()
     };
 
+    let no_backup = matches!(
+        &cli.command,
+        Command::Build {
+            no_backup: true,
+            ..
+        }
+    );
+    if no_backup {
+        eprintln!("Backup skipped (--no-backup)");
+    }
     for registration in registrations {
         if !registration.root.exists() {
             aggregate.failed_repo_count += 1;
@@ -448,6 +478,7 @@ fn run_registered_builds(
                 namespace_qualified_names: registration.relationship.kind
                     != RepoRelationshipKind::Root,
                 external_parsers: config.parsers.external.clone(),
+                backup: super::backup_policy(config, no_backup),
             },
         );
         match result {

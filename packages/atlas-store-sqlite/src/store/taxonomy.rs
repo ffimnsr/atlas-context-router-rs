@@ -211,6 +211,37 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Persist the membership signature for a community.
+    pub fn set_community_signature(&self, community_id: i64, signature: &str) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        self.conn
+            .execute(
+                "UPDATE communities SET member_signature = ?1, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?2",
+                params![signature, community_id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Return stored membership signatures keyed by community id.
+    pub fn community_signatures(&self) -> Result<std::collections::HashMap<i64, String>> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, member_signature FROM communities
+                 WHERE member_signature IS NOT NULL",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(db_err)?;
+        Ok(rows.filter_map(|row| row.ok()).collect())
+    }
+
     /// Delete a community and all its node memberships (cascade).
     pub fn delete_community(&self, community_id: i64) -> Result<()> {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());

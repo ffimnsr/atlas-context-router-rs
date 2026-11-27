@@ -108,9 +108,19 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "021_graph_index_hot_paths",
         up_sql: include_str!("migrations/021_graph_index_hot_paths.sql"),
     },
+    Migration {
+        version: 22,
+        name: "community member signature",
+        up_sql: include_str!("migrations/022_community_member_signature.sql"),
+    },
+    Migration {
+        version: 23,
+        name: "file parser key",
+        up_sql: include_str!("migrations/023_file_parser_key.sql"),
+    },
 ];
 
-pub const LATEST_VERSION: i32 = 21;
+pub const LATEST_VERSION: i32 = 23;
 
 pub const MIGRATION_SET: MigrationSet = MigrationSet {
     db_kind: "worldtree",

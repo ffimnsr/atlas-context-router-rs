@@ -88,6 +88,8 @@ pub struct UpdateOptions {
     pub namespace_qualified_names: bool,
     /// External (config-driven) parsers registered before the scan.
     pub external_parsers: Vec<ExternalParserConfig>,
+    /// Pre-write backup policy for `worldtree.db`.
+    pub backup: crate::backup::BackupPolicy,
 }
 
 impl Default for UpdateOptions {
@@ -101,6 +103,7 @@ impl Default for UpdateOptions {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: Vec::new(),
+            backup: crate::backup::BackupPolicy::default(),
         }
     }
 }
@@ -115,12 +118,15 @@ pub struct UpdateSummary {
     pub parse_errors: usize,
     pub chunk_upsert_failures: usize,
     pub call_target_reconcile_failures: usize,
+    pub mention_resolved: usize,
+    pub mention_ambiguous: usize,
     pub nodes_updated: usize,
     pub edges_updated: usize,
     pub warnings: Vec<String>,
     pub budget_counters: BuildUpdateBudgetCounters,
     pub budget: BudgetReport,
     pub reachability: crate::reachability::ReachabilitySummary,
+    pub backup: Option<atlas_store_sqlite::BackupInfo>,
     pub elapsed_ms: u128,
 }
 
@@ -193,6 +199,7 @@ pub fn update_graph(
 
     let mut store =
         Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
+    let backup_info = crate::backup::pre_write_backup(&store, db_path, &opts.backup, opts.dry_run)?;
     let source_repo_id = opts
         .source_repo_id
         .clone()
@@ -642,6 +649,14 @@ pub fn update_graph(
                     owners.owner_for_path(&pf.path),
                 )
                 .with_context(|| format!("cannot store owner metadata for {}", pf.path))?;
+            if let Some(parser_key) = registry
+                .language_for(&pf.path)
+                .and_then(|language| atlas_parser::language_cache_key(&language))
+            {
+                store
+                    .set_file_parser_key_for_repo(&source_repo_id, &pf.path, &parser_key)
+                    .with_context(|| format!("cannot store parser key for {}", pf.path))?;
+            }
         }
         total_nodes += n;
         total_edges += e;
@@ -688,6 +703,29 @@ pub fn update_graph(
 
     let (budget_counters, budget_report) = budget.finish();
     let mut warnings = Vec::new();
+    let mut mention_resolved = 0usize;
+    let mut mention_ambiguous = 0usize;
+    if !opts.dry_run {
+        match crate::doc_mentions::refresh_doc_mentions(&mut store, repo_root, &source_repo_id) {
+            Ok(summary) => {
+                mention_resolved = summary.resolved;
+                mention_ambiguous = summary.ambiguous;
+            }
+            Err(err) => warnings.push(format!("doc mention resolution degraded: {err:#}")),
+        }
+    }
+    if !opts.dry_run {
+        match store.fold_duplicate_edges_for_repo(&source_repo_id) {
+            Ok(fold) => {
+                tracing::debug!(
+                    groups_folded = fold.groups_folded,
+                    rows_removed = fold.rows_removed,
+                    "duplicate edge fold complete"
+                );
+            }
+            Err(err) => warnings.push(format!("duplicate edge folding degraded: {err:#}")),
+        }
+    }
     if chunk_upsert_failures > 0 {
         let suffix = if chunk_upsert_failures == 1 { "" } else { "s" };
         warnings.push(format!(
@@ -713,12 +751,15 @@ pub fn update_graph(
         parse_errors,
         chunk_upsert_failures,
         call_target_reconcile_failures,
+        mention_resolved,
+        mention_ambiguous,
         nodes_updated: total_nodes,
         edges_updated: total_edges,
         warnings,
         budget_counters,
         budget: budget_report,
         reachability,
+        backup: backup_info,
         elapsed_ms: started.elapsed().as_millis(),
     };
 

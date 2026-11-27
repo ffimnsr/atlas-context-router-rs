@@ -7,6 +7,9 @@ use crate::ast_helpers::file_node;
 use crate::lang::common::contains_edge;
 use crate::traits::{LangParser, ParseContext};
 
+/// Bump when TOML extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 // SQ1 migration checklist:
 // - manual extraction below owns structural node selection, scope and qualified-name rules, and source metadata attachment
 // - keep public parser API, graph schema, and output contracts unchanged during query migration

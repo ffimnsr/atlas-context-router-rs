@@ -100,6 +100,18 @@ pub struct TracePath {
     pub edges: Vec<Edge>,
 }
 
+/// Weakest-hop evidence for a chosen shortest path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathConfidence {
+    pub label: atlas_core::ProvenanceLabel,
+    /// 1-based hop index of the weakest edge.
+    pub weakest_hop_index: usize,
+    /// Stable identifier for the weakest edge.
+    pub weakest_edge_qn: String,
+    /// Confidence of the weakest edge.
+    pub score: f32,
+}
+
 /// Result of a shortest-path trace, including the no-path case.
 #[derive(Debug, Clone)]
 pub struct TracePathResult {
@@ -108,6 +120,16 @@ pub struct TracePathResult {
     pub path: Option<TracePath>,
     pub visited_nodes: usize,
     pub truncated: bool,
+    /// Evidence for the chosen route; `None` when no path was found.
+    pub path_confidence: Option<PathConfidence>,
+    /// Equal-length shortest routes inspected before choosing one.
+    pub routes_considered: usize,
+    /// True when route enumeration hit the 256-route cap.
+    pub routes_capped: bool,
+    /// Actionable retry hint for the no-path case.
+    pub retry_hint: Option<String>,
+    /// Non-fatal warnings such as equally weak routes.
+    pub warnings: Vec<String>,
 }
 
 impl Store {
@@ -209,58 +231,164 @@ impl Store {
                 }),
                 visited_nodes: 1,
                 truncated: false,
+                path_confidence: None,
+                routes_considered: 1,
+                routes_capped: false,
+                retry_hint: None,
+                warnings: Vec::new(),
             }));
         }
 
-        let mut parents: HashMap<String, (String, Edge)> = HashMap::new();
+        // BFS records the shortest distance to every reachable node and the
+        // edges that advance one level, so equal-length routes can be
+        // enumerated afterwards without re-querying the store.
+        let mut distance: HashMap<String, u32> = HashMap::from([(from.qualified_name.clone(), 0)]);
         let mut nodes_by_qn: HashMap<String, Node> =
             HashMap::from([(from.qualified_name.clone(), from.clone())]);
-        let mut visited: HashSet<String> = HashSet::from([from.qualified_name.clone()]);
+        let mut level_edges: HashMap<String, Vec<(Node, Edge)>> = HashMap::new();
         let mut queue: VecDeque<(Node, u32)> = VecDeque::from([(from.clone(), 0)]);
         let mut truncated = false;
+        let mut target_depth: Option<u32> = None;
 
-        'search: while let Some((node, depth)) = queue.pop_front() {
+        while let Some((node, depth)) = queue.pop_front() {
+            if target_depth.is_some_and(|target_depth| depth >= target_depth) {
+                break;
+            }
             if depth >= opts.max_depth {
                 continue;
             }
             for (next_node, edge) in self.trace_neighbors(&node.qualified_name, opts, depth + 1)? {
-                if !visited.insert(next_node.qualified_name.clone()) {
-                    continue;
+                if !nodes_by_qn.contains_key(&next_node.qualified_name) {
+                    if nodes_by_qn.len() >= opts.max_nodes {
+                        truncated = true;
+                        continue;
+                    }
+                    nodes_by_qn.insert(next_node.qualified_name.clone(), next_node.clone());
+                    distance.insert(next_node.qualified_name.clone(), depth + 1);
+                    queue.push_back((next_node.clone(), depth + 1));
                 }
-                if visited.len() > opts.max_nodes {
-                    truncated = true;
-                    break 'search;
+                if distance.get(&next_node.qualified_name).copied() == Some(depth + 1) {
+                    level_edges
+                        .entry(node.qualified_name.clone())
+                        .or_default()
+                        .push((next_node.clone(), edge));
                 }
-                parents.insert(
-                    next_node.qualified_name.clone(),
-                    (node.qualified_name.clone(), edge),
-                );
-                nodes_by_qn.insert(next_node.qualified_name.clone(), next_node.clone());
                 if next_node.qualified_name == to.qualified_name {
-                    let path = reconstruct_path(
-                        &from.qualified_name,
-                        &to.qualified_name,
-                        &parents,
-                        &nodes_by_qn,
-                    );
-                    return Ok(Some(TracePathResult {
-                        from,
-                        to,
-                        path: Some(path),
-                        visited_nodes: visited.len(),
-                        truncated: false,
-                    }));
+                    target_depth = Some(depth + 1);
                 }
-                queue.push_back((next_node, depth + 1));
             }
         }
+
+        let Some(target_depth) = target_depth else {
+            let retry_hint = if opts.direction != TraceDirection::Both {
+                Some(format!(
+                    "no path in {} direction; retry with direction: both",
+                    opts.direction.as_str()
+                ))
+            } else {
+                None
+            };
+            return Ok(Some(TracePathResult {
+                from,
+                to,
+                path: None,
+                visited_nodes: nodes_by_qn.len(),
+                truncated,
+                path_confidence: None,
+                routes_considered: 0,
+                routes_capped: false,
+                retry_hint,
+                warnings: Vec::new(),
+            }));
+        };
+
+        let mut routes: Vec<Vec<(Node, Edge)>> = Vec::new();
+        let mut routes_capped = false;
+        let mut current: Vec<(Node, Edge)> = Vec::new();
+        enumerate_routes(
+            &from.qualified_name,
+            &to.qualified_name,
+            target_depth,
+            1,
+            &level_edges,
+            &mut current,
+            &mut routes,
+            &mut routes_capped,
+        );
+        let routes_considered = routes.len();
+
+        let mut ranked: Vec<(RouteRank, Vec<(Node, Edge)>)> = routes
+            .into_iter()
+            .map(|route| (rank_route(&route), route))
+            .collect();
+        ranked.sort_by(|(left_rank, left_route), (right_rank, right_route)| {
+            left_rank
+                .cmp(right_rank)
+                .then_with(|| route_key(left_route).cmp(&route_key(right_route)))
+        });
+
+        let mut warnings = Vec::new();
+        if ranked.len() >= 2 {
+            let left = &ranked[0].0;
+            let right = &ranked[1].0;
+            let near_tie = left.weakest_rank == right.weakest_rank
+                && left.hub_penalty == right.hub_penalty
+                && left.weakest_confidence > 0.0
+                && (left.weakest_confidence - right.weakest_confidence) / left.weakest_confidence
+                    <= 0.10;
+            if near_tie {
+                warnings.push(format!(
+                    "near-tie: two shortest routes score {:.2} and {:.2}; chose the deterministic tie-break",
+                    left.weakest_confidence, right.weakest_confidence
+                ));
+            }
+        }
+
+        let Some((best_rank, best_route)) = ranked.into_iter().next() else {
+            return Ok(Some(TracePathResult {
+                from,
+                to,
+                path: None,
+                visited_nodes: nodes_by_qn.len(),
+                truncated,
+                path_confidence: None,
+                routes_considered,
+                routes_capped,
+                retry_hint: Some("shortest path exists but no route was enumerable; retry with a higher max_nodes".to_owned()),
+                warnings,
+            }));
+        };
+
+        let mut path_nodes = vec![from.clone()];
+        let mut path_edges = Vec::with_capacity(best_route.len());
+        for (node, edge) in &best_route {
+            path_edges.push(edge.clone());
+            path_nodes.push(node.clone());
+        }
+        debug_assert_eq!(path_nodes.len(), best_route.len() + 1);
 
         Ok(Some(TracePathResult {
             from,
             to,
-            path: None,
-            visited_nodes: visited.len(),
+            path: Some(TracePath {
+                nodes: path_nodes,
+                edges: path_edges,
+            }),
+            visited_nodes: nodes_by_qn.len(),
             truncated,
+            path_confidence: Some(PathConfidence {
+                label: atlas_core::provenance_label(
+                    best_rank.weakest_confidence,
+                    best_rank.weakest_tier.as_deref(),
+                ),
+                weakest_hop_index: best_rank.weakest_hop_index,
+                weakest_edge_qn: best_rank.weakest_edge_qn.clone(),
+                score: best_rank.weakest_confidence,
+            }),
+            routes_considered,
+            routes_capped,
+            retry_hint: None,
+            warnings,
         }))
     }
 
@@ -332,36 +460,153 @@ impl Store {
     }
 }
 
-fn reconstruct_path(
-    from_qn: &str,
-    to_qn: &str,
-    parents: &HashMap<String, (String, Edge)>,
-    nodes_by_qn: &HashMap<String, Node>,
-) -> TracePath {
-    let mut chain: Vec<(Node, Edge)> = Vec::new();
-    let mut current = to_qn.to_owned();
-    while current != from_qn {
-        let Some((parent_qn, edge)) = parents.get(&current).cloned() else {
-            break;
-        };
-        let Some(node) = nodes_by_qn.get(&current).cloned() else {
-            break;
-        };
-        chain.push((node, edge));
-        current = parent_qn;
-    }
-    chain.reverse();
+const MAX_ROUTES: usize = 256;
 
-    let mut nodes = vec![
-        nodes_by_qn
-            .get(from_qn)
-            .cloned()
-            .expect("path root must be recorded"),
-    ];
-    let mut edges = Vec::with_capacity(chain.len());
-    for (node, edge) in chain {
-        edges.push(edge);
-        nodes.push(node);
+#[derive(Debug, Clone)]
+struct RouteRank {
+    hub_penalty: usize,
+    weakest_rank: u8,
+    weakest_confidence_ordered: u32,
+    weakest_confidence: f32,
+    weakest_tier: Option<String>,
+    weakest_hop_index: usize,
+    weakest_edge_qn: String,
+}
+
+impl Ord for RouteRank {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.hub_penalty
+            .cmp(&other.hub_penalty)
+            .then_with(|| self.weakest_rank.cmp(&other.weakest_rank))
+            .then_with(|| {
+                self.weakest_confidence_ordered
+                    .cmp(&other.weakest_confidence_ordered)
+            })
     }
-    TracePath { nodes, edges }
+}
+
+impl PartialOrd for RouteRank {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for RouteRank {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for RouteRank {}
+
+fn rank_route(route: &[(Node, Edge)]) -> RouteRank {
+    let hub_penalty = route
+        .iter()
+        .take(route.len().saturating_sub(1))
+        .filter(|(node, _)| node.kind == atlas_core::NodeKind::Import)
+        .count();
+    let mut weakest: Option<(usize, u8, f32, Option<String>, String)> = None;
+    for (index, (_, edge)) in route.iter().enumerate() {
+        let label = atlas_core::provenance_label(edge.confidence, edge.confidence_tier.as_deref());
+        let rank = match label {
+            atlas_core::ProvenanceLabel::Extracted => 2,
+            atlas_core::ProvenanceLabel::Inferred => 1,
+            atlas_core::ProvenanceLabel::Ambiguous => 0,
+        };
+        let edge_qn = edge_identifier(edge);
+        let candidate = (
+            index + 1,
+            rank,
+            edge.confidence,
+            edge.confidence_tier.clone(),
+            edge_qn,
+        );
+        let replace = match &weakest {
+            None => true,
+            Some((_, current_rank, current_confidence, _, _)) => {
+                rank < *current_rank
+                    || (rank == *current_rank && edge.confidence < *current_confidence)
+            }
+        };
+        if replace {
+            weakest = Some(candidate);
+        }
+    }
+    let (weakest_hop_index, weakest_rank, weakest_confidence, weakest_tier, weakest_edge_qn) =
+        weakest.unwrap_or((0, 0, 0.0, None, String::new()));
+    RouteRank {
+        hub_penalty,
+        weakest_rank,
+        weakest_confidence_ordered: weakest_confidence.to_bits(),
+        weakest_confidence,
+        weakest_tier,
+        weakest_hop_index,
+        weakest_edge_qn,
+    }
+}
+
+fn edge_identifier(edge: &Edge) -> String {
+    format!(
+        "{}#{}->{}",
+        edge.kind.as_str(),
+        edge.source_qn,
+        edge.target_qn
+    )
+}
+
+fn route_key(route: &[(Node, Edge)]) -> String {
+    route
+        .iter()
+        .map(|(_, edge)| edge_identifier(edge))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enumerate_routes(
+    current_qn: &str,
+    target_qn: &str,
+    target_depth: u32,
+    depth: u32,
+    level_edges: &HashMap<String, Vec<(Node, Edge)>>,
+    current: &mut Vec<(Node, Edge)>,
+    routes: &mut Vec<Vec<(Node, Edge)>>,
+    capped: &mut bool,
+) {
+    if *capped {
+        return;
+    }
+    if current_qn == target_qn && depth > 1 {
+        routes.push(current.clone());
+        if routes.len() >= MAX_ROUTES {
+            *capped = true;
+        }
+        return;
+    }
+    if depth > target_depth {
+        return;
+    }
+    let Some(edges) = level_edges.get(current_qn) else {
+        return;
+    };
+    for (node, edge) in edges {
+        if depth == target_depth && node.qualified_name != target_qn {
+            continue;
+        }
+        current.push((node.clone(), edge.clone()));
+        enumerate_routes(
+            &node.qualified_name,
+            target_qn,
+            target_depth,
+            depth + 1,
+            level_edges,
+            current,
+            routes,
+            capped,
+        );
+        current.pop();
+        if *capped {
+            return;
+        }
+    }
 }

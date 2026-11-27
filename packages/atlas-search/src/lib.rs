@@ -10,6 +10,8 @@ use atlas_store_sqlite::Store;
 use serde::Serialize;
 use tracing::debug;
 
+pub mod ask;
+pub mod ask_render;
 pub mod capabilities;
 pub mod embed;
 pub mod eval;
@@ -34,6 +36,8 @@ use fuzzy::*;
 use scoring::*;
 use tokenize::*;
 
+pub use ask::{AmbiguityReport, AskMode, AskOptions, AskResult, AskSeed, ask};
+pub use ask_render::{render_ask, render_result};
 pub use execution::{
     QueryExplainFiltersApplied, QueryExplainInput, QueryExplainMatch, QueryExplanation,
     execute_query, execute_query_with_embedding, explain_query, explain_query_with_embedding,

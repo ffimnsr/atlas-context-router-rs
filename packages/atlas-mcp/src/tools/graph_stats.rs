@@ -25,11 +25,17 @@ pub(super) fn tool_list_graph_stats(
         .context("edge kind stats failed")?
         .into_iter()
         .collect();
+    let confidence_mix = store
+        .single_source_repo_id()
+        .ok()
+        .flatten()
+        .and_then(|repo_id| store.confidence_mix_for_repo(&repo_id).ok());
 
     let payload = json!({
         "file_count": stats.file_count,
         "node_count": stats.node_count,
         "edge_count": stats.edge_count,
+        "confidence_mix": confidence_mix,
         "nodes_by_kind": stats.nodes_by_kind,
         // `languages` maps language name to its node count so consumers can
         // assert `languages.rust.nodes`; `language_node_counts` is the flat

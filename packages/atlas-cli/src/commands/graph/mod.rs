@@ -16,6 +16,20 @@ pub use status::run_status;
 pub use update::run_update;
 pub use watch::run_watch;
 
+/// Resolve the backup policy from `[maintenance]` plus the CLI override.
+pub(super) fn backup_policy(
+    config: &atlas_engine::Config,
+    no_backup: bool,
+) -> atlas_engine::BackupPolicy {
+    if no_backup {
+        return atlas_engine::BackupPolicy::disabled();
+    }
+    atlas_engine::BackupPolicy {
+        enabled: config.maintenance.backup_before_write,
+        keep: config.maintenance.backup_keep.clamp(1, 2),
+    }
+}
+
 #[derive(Default)]
 struct MultiRepoBudgetAggregate {
     selected_repo_count: usize,

@@ -77,6 +77,26 @@ pub(crate) fn trace_calls_output_schema() -> Value {
             "path": { "$ref": "#/$defs/trace_path" },
             "nodes": { "type": "array", "items": { "$ref": "#/$defs/trace_node" } },
             "edges": { "type": "array", "items": { "$ref": "#/$defs/trace_edge" } },
+            "path_confidence": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "label": { "type": "string" },
+                            "weakest_hop_index": { "type": "integer" },
+                            "weakest_edge_qn": { "type": "string" },
+                            "score": { "type": "number" }
+                        },
+                        "required": ["label", "weakest_hop_index", "weakest_edge_qn", "score"]
+                    },
+                    { "type": "null" }
+                ]
+            },
+            "routes_considered": { "type": "integer" },
+            "routes_capped": { "type": "boolean" },
+            "retry_hint": { "type": ["string", "null"] },
+            "warnings": { "type": "array", "items": { "type": "string" } },
             "summary": {
                 "type": "object",
                 "additionalProperties": false,
@@ -99,6 +119,11 @@ pub(crate) fn trace_calls_output_schema() -> Value {
             "path",
             "nodes",
             "edges",
+            "path_confidence",
+            "routes_considered",
+            "routes_capped",
+            "retry_hint",
+            "warnings",
             "summary",
             "truncated",
             "atlas_provenance",
@@ -149,9 +174,25 @@ pub(crate) fn trace_calls_output_schema() -> Value {
                     "file": { "type": "string" },
                     "line": { "type": ["integer", "null"] },
                     "confidence": { "type": "number" },
-                    "confidence_tier": { "type": ["string", "null"] }
+                    "confidence_tier": { "type": ["string", "null"] },
+                    "provenance": { "type": "string" },
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "file_path": { "type": "string" },
+                                "line": { "type": ["integer", "null"] },
+                                "confidence": { "type": "number" },
+                                "confidence_tier": { "type": ["string", "null"] },
+                                "primary": { "type": "boolean" }
+                            },
+                            "required": ["file_path", "confidence", "primary"]
+                        }
+                    }
                 },
-                "required": ["from", "to", "kind", "file", "line", "confidence", "confidence_tier"]
+                "required": ["from", "to", "kind", "file", "line", "confidence", "confidence_tier", "provenance", "evidence"]
             },
             "trace_path": {
                 "type": "object",

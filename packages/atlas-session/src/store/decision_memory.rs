@@ -54,6 +54,8 @@ pub(super) fn upsert_decision_from_event(
         .map_err(|e| AtlasError::Other(format!("cannot serialize decision files: {e}")))?;
     let related_symbols_json = serde_json::to_string(&draft.related_symbols)
         .map_err(|e| AtlasError::Other(format!("cannot serialize decision symbols: {e}")))?;
+    let linked_symbols = draft.related_symbols.clone();
+    let linked_decision_id = decision_id.clone();
 
     tx.execute(
         "INSERT INTO decision_memory (
@@ -92,6 +94,20 @@ pub(super) fn upsert_decision_from_event(
         ],
     )
     .map_err(|e| AtlasError::Db(e.to_string()))?;
+
+    tx.execute(
+        "DELETE FROM decision_symbol_links WHERE decision_id = ?1",
+        params![linked_decision_id],
+    )
+    .map_err(|e| AtlasError::Db(e.to_string()))?;
+    for symbol in &linked_symbols {
+        tx.execute(
+            "INSERT OR IGNORE INTO decision_symbol_links (decision_id, qualified_name)
+             VALUES (?1, ?2)",
+            params![linked_decision_id, symbol],
+        )
+        .map_err(|e| AtlasError::Db(e.to_string()))?;
+    }
 
     Ok(())
 }
@@ -579,6 +595,13 @@ impl DecisionDraft {
         collect_string_values(payload.get("symbols"), &mut related_symbols);
         collect_string_values(payload.get("related_symbols"), &mut related_symbols);
         collect_string_values(payload.get("impacted_symbols"), &mut related_symbols);
+        collect_code_spans(&summary, &mut related_symbols);
+        if let Some(rationale) = &rationale {
+            collect_code_spans(rationale, &mut related_symbols);
+        }
+        if let Some(conclusion) = &conclusion {
+            collect_code_spans(conclusion, &mut related_symbols);
+        }
         dedup_strings(&mut related_symbols);
 
         Some(Self {
@@ -783,6 +806,30 @@ fn collect_string_values(value: Option<&Value>, output: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+fn collect_code_spans(text: &str, output: &mut Vec<String>) {
+    const EXTENSIONS: &[&str] = &[
+        ".rs", ".py", ".ts", ".tsx", ".js", ".go", ".java", ".md", ".toml", ".json",
+    ];
+    for token in text.split(|ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '`' | '"' | '\''
+            )
+    }) {
+        let token = token.trim_matches(|ch: char| matches!(ch, '.' | ':' | '#' | '*' | '-' | '_'));
+        if token.len() < 3 || token.contains(' ') {
+            continue;
+        }
+        let qualified = token.contains("::") && token.split("::").count() >= 3;
+        let file_like =
+            EXTENSIONS.iter().any(|suffix| token.ends_with(suffix)) && token.contains('/');
+        if qualified || file_like {
+            output.push(token.to_owned());
+        }
     }
 }
 

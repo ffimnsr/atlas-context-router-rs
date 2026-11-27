@@ -6,7 +6,7 @@
 use std::str::FromStr;
 
 use anyhow::Result;
-use atlas_core::{Edge, EdgeKind, Node};
+use atlas_core::{Edge, EdgeKind, Node, edge_evidence, provenance_label};
 use atlas_review::normalize_qn_kind_tokens;
 use atlas_store_sqlite::{Store, TraceDirection, TraceOptions};
 use serde_json::{Map, Value, json};
@@ -153,6 +153,11 @@ pub(super) fn tool_trace_calls(
     payload.insert("path".to_owned(), path_json(None));
     payload.insert("nodes".to_owned(), Value::Array(nodes));
     payload.insert("edges".to_owned(), Value::Array(edges));
+    payload.insert("path_confidence".to_owned(), Value::Null);
+    payload.insert("routes_considered".to_owned(), json!(0));
+    payload.insert("routes_capped".to_owned(), json!(false));
+    payload.insert("retry_hint".to_owned(), Value::Null);
+    payload.insert("warnings".to_owned(), json!([]));
     payload.insert(
         "summary".to_owned(),
         json!({
@@ -205,6 +210,35 @@ fn path_payload(
     payload.insert("edge_kinds".to_owned(), kinds_json(edge_kinds));
     payload.insert("depth".to_owned(), json!(max_depth));
     payload.insert("path".to_owned(), path_json(result.path.as_ref()));
+    payload.insert(
+        "path_confidence".to_owned(),
+        result
+            .path_confidence
+            .as_ref()
+            .map(|confidence| {
+                json!({
+                    "label": confidence.label.as_str(),
+                    "weakest_hop_index": confidence.weakest_hop_index,
+                    "weakest_edge_qn": confidence.weakest_edge_qn,
+                    "score": confidence.score,
+                })
+            })
+            .unwrap_or(Value::Null),
+    );
+    payload.insert(
+        "routes_considered".to_owned(),
+        json!(result.routes_considered),
+    );
+    payload.insert("routes_capped".to_owned(), json!(result.routes_capped));
+    payload.insert(
+        "retry_hint".to_owned(),
+        result
+            .retry_hint
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    );
+    payload.insert("warnings".to_owned(), json!(result.warnings));
     payload.insert("nodes".to_owned(), Value::Array(nodes));
     payload.insert("edges".to_owned(), Value::Array(edges));
     payload.insert(
@@ -242,6 +276,8 @@ fn path_json(path: Option<&atlas_store_sqlite::TracePath>) -> Value {
                     "from": edge.source_qn,
                     "to": edge.target_qn,
                     "kind": edge.kind.as_str(),
+                    "provenance": provenance_label(edge.confidence, edge.confidence_tier.as_deref()).as_str(),
+                    "evidence": edge_evidence(edge),
                 }))
                 .collect::<Vec<_>>(),
         }),
@@ -311,6 +347,8 @@ fn edge_json(edge: &Edge) -> Value {
         "line": edge.line,
         "confidence": edge.confidence,
         "confidence_tier": edge.confidence_tier,
+        "provenance": provenance_label(edge.confidence, edge.confidence_tier.as_deref()).as_str(),
+        "evidence": edge_evidence(edge),
     })
 }
 

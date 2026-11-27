@@ -39,6 +39,7 @@ pub const ATLAS_GITIGNORE_CONTENT: &str = r#"# atlas-managed local-state git pol
 !/memoir/**/*.md
 !/overview/**/*.md
 !/artifacts/**/*.md
+!/backups/
 "#;
 
 /// Ensure `.atlas/.gitignore` matches [`ATLAS_GITIGNORE_CONTENT`].

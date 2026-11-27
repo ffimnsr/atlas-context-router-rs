@@ -8,6 +8,9 @@ mod emitter;
 mod facts;
 mod references;
 
+/// Bump when Rust extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 #[cfg(test)]
 mod tests;
 

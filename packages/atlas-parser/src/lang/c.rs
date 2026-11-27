@@ -11,6 +11,9 @@ use crate::lang::common::{contains_edge, tier_edge};
 use crate::query_helpers::{compile_static_query, run_query};
 use crate::traits::{LangParser, ParseContext};
 
+/// Bump when C extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 // SQ1 migration checklist:
 // - manual extraction below owns declaration walks, scope and qualified-name rules, import/reference detection,
 //   call-edge heuristics, and source metadata attachment

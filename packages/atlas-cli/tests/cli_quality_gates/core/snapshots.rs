@@ -9,6 +9,10 @@ fn normalize_doctor_snapshot(value: &mut Value) {
     normalize_repo_provenance_value(&mut value["repo_provenance"]);
     let checks = value["checks"].as_array_mut().expect("doctor checks array");
     for item in checks {
+        if item["name"] == "backup_inventory" {
+            item["detail"] = json!("backup inventory normalized");
+            item["message"] = json!("backup inventory normalized");
+        }
         if let Some(detail) = item["detail"].as_str()
             && detail.contains(" tracked files")
         {

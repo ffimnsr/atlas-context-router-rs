@@ -171,7 +171,10 @@ Call `tool_help` before first use of a tool with non-obvious arguments and after
 - overview: `overview_export`, `overview_ingest`, `overview_search`, `overview_show`, `overview_refresh_plan`
 - architecture and code health: `analyze_architecture`, `infer_modules`, `label_components`, `analyze_metrics`, `analyze_patterns`, `find_large_functions`, `find_complex_functions`, `find_similar_functions`, `find_duplicates`, `analyze_dead_code`, `analyze_dependency`, `analyze_remove`
 - maintenance: `postprocess_graph`, `embed_chunks`, `repo_registry`, `broker_status`, `get_metrics`
-- symbol lookup: `query_graph`, `resolve_symbol`
+- symbol lookup: `query_graph`, `ask_graph`, `resolve_symbol`
+- natural-language questions: `ask_graph` (deterministic lexical scoring + traversal; no LLM/embeddings). Use it when the user gives a phrase instead of an identifier; `query_graph` stays exact-symbol only.
+- pre-tool-use hooks may emit an advisory search-guard nudge naming `atlas ask`; treat it as a hint, not a block. Strict mode is opt-in per `.atlas/config.toml` `[hooks] search_guard`.
+- graph writes are preceded by a quick-check-verified `worldtree.db` backup under `.atlas/backups/` (keep 2). `atlas backup --db worldtree|context|session|all` takes a manual snapshot; restore is manual and documented in README.
 - relationships: `symbol_neighbors`, `trace_calls`, `traverse_graph`, `get_context`
 - review/change context: `detect_changes`, `get_minimal_context`, `get_review_context`
 - impact/risk: `get_impact_radius`, `explain_change`, `assess_risk`, `analyze_safety`

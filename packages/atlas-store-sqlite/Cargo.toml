@@ -13,7 +13,7 @@ atlas-db-utils.workspace = true
 atlas-repo = { path = "../atlas-repo", version = "1.7.16" }
 anyhow.workspace = true
 camino.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
 regex.workspace = true
 roaring.workspace = true
 serde.workspace = true

@@ -11,8 +11,10 @@ mod auto;
 mod budget;
 mod build;
 mod context;
+mod hooks;
 mod insights;
 mod load;
+mod maintenance;
 mod mcp;
 mod parsers;
 mod reachability;
@@ -36,8 +38,10 @@ pub use context::{
     ContextConfig, ContextEscalationConfig, ContextExperienceConfig, ContextTokenizerConfig,
     TokenizerFallbackMode,
 };
+pub use hooks::{HooksConfig, SearchGuardMode};
 pub use insights::{InsightsConfig, InsightsLayerRule};
 pub use load::TokenCounterLoadResult;
+pub use maintenance::MaintenanceConfig;
 pub use mcp::{
     DEFAULT_MCP_TOOL_TIMEOUT_MS, DEFAULT_MCP_WORKER_THREADS, McpConfig, McpHttpAuthConfig,
     ValidatedMcpHttpAuthConfig,
@@ -81,6 +85,10 @@ pub struct Config {
     pub memory: MemoryConfig,
     #[serde(default)]
     pub overview: OverviewConfig,
+    #[serde(default)]
+    pub hooks: HooksConfig,
+    #[serde(default)]
+    pub maintenance: MaintenanceConfig,
 }
 
 /// `[overview]` external-analysis handoff configuration (ICM-G9).

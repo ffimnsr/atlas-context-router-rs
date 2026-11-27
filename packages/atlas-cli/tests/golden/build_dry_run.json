@@ -16,6 +16,9 @@
   "call_target_reconcile_failures": 0,
   "nodes_inserted": 7,
   "edges_inserted": 8,
+  "mention_resolved": 0,
+  "mention_ambiguous": 0,
+  "backup": null,
   "warnings": [],
   "budget": {
     "budget_status": "within_budget",

@@ -211,6 +211,16 @@ fn path_json(
         "edges": result.path.as_ref().map(|path| {
             path.edges.iter().map(edge_json).collect::<Vec<_>>()
         }).unwrap_or_default(),
+        "path_confidence": result.path_confidence.as_ref().map(|confidence| json!({
+            "label": confidence.label.as_str(),
+            "weakest_hop_index": confidence.weakest_hop_index,
+            "weakest_edge_qn": confidence.weakest_edge_qn,
+            "score": confidence.score,
+        })),
+        "routes_considered": result.routes_considered,
+        "routes_capped": result.routes_capped,
+        "retry_hint": result.retry_hint,
+        "warnings": result.warnings,
         "summary": {
             "node_count": result.path.as_ref().map(|path| path.nodes.len()).unwrap_or(0),
             "edge_count": result.path.as_ref().map(|path| path.edges.len()).unwrap_or(0),
@@ -230,6 +240,8 @@ fn edge_json(edge: &Edge) -> serde_json::Value {
         "line": edge.line,
         "confidence": edge.confidence,
         "confidence_tier": edge.confidence_tier,
+        "provenance": atlas_core::provenance_label(edge.confidence, edge.confidence_tier.as_deref()).as_str(),
+        "evidence": atlas_core::edge_evidence(edge),
     })
 }
 
@@ -309,6 +321,28 @@ fn render_path_text(
                 path.edges.len()
             );
             render_path_nodes(&mut out, path);
+            if let Some(confidence) = &result.path_confidence {
+                let _ = writeln!(
+                    out,
+                    "Path confidence: {} (weakest hop {}: {}, score {:.2})",
+                    confidence.label.as_str().to_ascii_uppercase(),
+                    confidence.weakest_hop_index,
+                    confidence.weakest_edge_qn,
+                    confidence.score
+                );
+            }
+            if result.routes_considered > 1 {
+                let _ = writeln!(
+                    out,
+                    "Routes considered: {}{}",
+                    result.routes_considered,
+                    if result.routes_capped {
+                        " (capped)"
+                    } else {
+                        ""
+                    }
+                );
+            }
         }
         None => {
             let _ = write!(
@@ -320,7 +354,13 @@ fn render_path_text(
                 kinds,
                 result.visited_nodes
             );
+            if let Some(hint) = &result.retry_hint {
+                let _ = write!(out, "\nHint: {hint}");
+            }
         }
+    }
+    for warning in &result.warnings {
+        let _ = write!(out, "\nWarning: {warning}");
     }
     if result.truncated {
         out.push_str("\n... path search truncated by node budget; raise --max-nodes");
@@ -450,10 +490,21 @@ mod tests {
             }),
             visited_nodes: 2,
             truncated: false,
+            path_confidence: Some(atlas_store_sqlite::PathConfidence {
+                label: atlas_core::ProvenanceLabel::Extracted,
+                weakest_hop_index: 1,
+                weakest_edge_qn: "calls#a.rs::fn::a->b.rs::fn::b".to_owned(),
+                score: 1.0,
+            }),
+            routes_considered: 1,
+            routes_capped: false,
+            retry_hint: None,
+            warnings: Vec::new(),
         };
         let text = render_path_text(&result, TraceDirection::Down, &[EdgeKind::Calls]);
         assert!(text.contains("1 hop(s)"));
         assert!(text.contains("-> b.rs::fn::b"));
+        assert!(text.contains("Path confidence: EXTRACTED"));
     }
 
     #[test]
@@ -466,8 +517,14 @@ mod tests {
             path: None,
             visited_nodes: 1,
             truncated: false,
+            path_confidence: None,
+            routes_considered: 0,
+            routes_capped: false,
+            retry_hint: Some("no path in down direction; retry with direction: both".to_owned()),
+            warnings: Vec::new(),
         };
         let text = render_path_text(&result, TraceDirection::Down, &[EdgeKind::Calls]);
         assert!(text.contains("No path from"));
+        assert!(text.contains("direction: both"));
     }
 }

@@ -126,6 +126,8 @@ pub(crate) fn tool_symbol_neighbors(
         confidence: f32,
         #[serde(skip_serializing_if = "Option::is_none")]
         tier: Option<&'a str>,
+        provenance: &'static str,
+        evidence: Vec<EdgeEvidence>,
     }
 
     fn compact_call_edge(edge: &atlas_core::Edge) -> CompactCallEdge<'_> {
@@ -136,6 +138,8 @@ pub(crate) fn tool_symbol_neighbors(
             line: edge.line,
             confidence: edge.confidence,
             tier: edge.confidence_tier.as_deref(),
+            provenance: provenance_label(edge.confidence, edge.confidence_tier.as_deref()).as_str(),
+            evidence: edge_evidence(edge),
         }
     }
 
@@ -186,6 +190,8 @@ pub(crate) fn tool_symbol_neighbors(
                 "line": edge.line,
                 "confidence": edge.confidence,
                 "tier": edge.tier,
+                "provenance": edge.provenance,
+                "evidence": edge.evidence,
             })
         })
         .chain(callee_edges.iter().map(|edge| {
@@ -197,6 +203,8 @@ pub(crate) fn tool_symbol_neighbors(
                 "line": edge.line,
                 "confidence": edge.confidence,
                 "tier": edge.tier,
+                "provenance": edge.provenance,
+                "evidence": edge.evidence,
             })
         }))
         .collect::<Vec<_>>();

@@ -3,6 +3,7 @@ use atlas_adapters::{AdapterHooks, McpAdapter};
 use atlas_core::{GraphToolRequirement, ReadinessOverride, ReadinessVerdict};
 use atlas_store_sqlite::Store;
 
+use super::ask::tool_ask_graph;
 use crate::discovery::{
     tool_get_docs_section, tool_read_file_around_match, tool_read_file_excerpt,
     tool_search_content, tool_search_files, tool_search_templates, tool_search_text_assets,
@@ -434,6 +435,7 @@ pub(crate) const KNOWN_TOOL_NAMES: &[&str] = &[
     "tool_help",
     "man",
     "query_graph",
+    "ask_graph",
     "batch_query_graph",
     "get_impact_radius",
     "get_review_context",
@@ -638,6 +640,7 @@ fn call_inner(
         "tool_help" => tool_help(args, output_format),
         "man" => tool_man(args, output_format),
         "query_graph" => tool_query_graph(args, repo_root, db_path, output_format),
+        "ask_graph" => tool_ask_graph(args, repo_root, db_path, output_format),
         "batch_query_graph" => tool_batch_query_graph(args, repo_root, db_path, output_format),
         "get_impact_radius" => tool_get_impact_radius(args, repo_root, db_path, output_format),
         "get_review_context" => tool_get_review_context(args, repo_root, db_path, output_format),
@@ -798,6 +801,8 @@ fn tool_graph_requirement(name: &str) -> Option<GraphToolRequirement> {
         // when `allow_partial=true` is set.
         "query_graph" | "batch_query_graph" | "resolve_symbol" | "explain_query"
         | "list_symbols" => Some(GraphToolRequirement::SymbolLookup),
+        // Ask performs lexical scoring plus traversal; stale graphs stay usable.
+        "ask_graph" => Some(GraphToolRequirement::SymbolLookup),
         // Traversal: blocked on Partial, Corrupt, Missing.
         "symbol_neighbors" | "traverse_graph" | "trace_calls" | "cross_file_links"
         | "concept_clusters" | "list_graph_stats" | "list_communities" | "list_flows" => {

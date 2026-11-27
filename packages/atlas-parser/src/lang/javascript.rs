@@ -9,6 +9,9 @@ use crate::lang::common::{
 use crate::query_helpers::{compile_static_query, run_query};
 use crate::traits::{LangParser, ParseContext};
 
+/// Bump when JavaScript/TypeScript extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 // ---------------------------------------------------------------------------
 // Public parser types
 // ---------------------------------------------------------------------------

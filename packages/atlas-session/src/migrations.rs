@@ -103,9 +103,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "020_feedback_fts_external_content",
         up_sql: include_str!("migrations/020_feedback_fts_external_content.sql"),
     },
+    Migration {
+        version: 21,
+        name: "decision symbol links",
+        up_sql: include_str!("migrations/021_decision_symbol_links.sql"),
+    },
 ];
 
-pub const LATEST_VERSION: i32 = 20;
+pub const LATEST_VERSION: i32 = 21;
 
 pub const MIGRATION_SET: MigrationSet = MigrationSet {
     db_kind: "session",

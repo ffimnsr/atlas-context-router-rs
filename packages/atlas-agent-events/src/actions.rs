@@ -363,6 +363,10 @@ fn execute_graph_refresh_action(
             source_repo_id: Some(source_repo_id.clone()),
             namespace_qualified_names: false,
             external_parsers: config.parsers.external.clone(),
+            backup: atlas_engine::BackupPolicy {
+                enabled: config.maintenance.backup_before_write,
+                keep: config.maintenance.backup_keep.clamp(1, 2),
+            },
         },
     );
 

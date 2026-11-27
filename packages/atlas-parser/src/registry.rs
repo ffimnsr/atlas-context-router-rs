@@ -12,6 +12,7 @@ use crate::lang::{
     javascript::{JsParser, TsParser},
     json::JsonParser,
     markdown::MarkdownParser,
+    mcp_config::McpConfigParser,
     python::PythonParser,
     rust::RustParser,
     toml::TomlParser,
@@ -36,6 +37,7 @@ impl ParserRegistry {
         r.register(Box::new(PythonParser));
         r.register(Box::new(JsParser));
         r.register(Box::new(TsParser));
+        r.register(Box::new(McpConfigParser));
         r.register(Box::new(JsonParser));
         r.register(Box::new(TomlParser));
         r.register(Box::new(HtmlParser));
@@ -128,12 +130,20 @@ impl ParserRegistry {
             source,
             old_tree,
         };
-        handler.parse_checked(&ctx).map(Some)
+        let mut parsed = handler.parse_checked(&ctx)?;
+        crate::lang::rationale::attach_rationale(&mut parsed.0, source);
+        Ok(Some(parsed))
     }
 
     /// Returns `true` if a handler is registered for `path`.
     pub fn supports(&self, path: &str) -> bool {
         self.handler_for(path).is_some()
+    }
+
+    /// Return the registered language name for `path`, when supported.
+    pub fn language_for(&self, path: &str) -> Option<String> {
+        self.handler_for(path)
+            .map(|handler| handler.language_name().into_owned())
     }
 
     fn handler_for(&self, path: &str) -> Option<&dyn LangParser> {

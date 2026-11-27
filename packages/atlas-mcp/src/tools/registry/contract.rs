@@ -120,6 +120,7 @@ pub(crate) fn tool_result_contract(name: &str) -> ToolResultContract {
         | "search_templates"
         | "search_text_assets"
         | "query_graph"
+        | "ask_graph"
         | "batch_query_graph"
         | "search_saved_context"
         | "search_decisions"

@@ -30,7 +30,31 @@ pub fn run_watch(cli: &Cli) -> Result<()> {
         engine_config.parse_batch_size(),
     )
     .context("cannot start watch runner")?
-    .with_external_parsers(engine_config.parsers.external.clone());
+    .with_external_parsers(engine_config.parsers.external.clone())
+    .with_backup_policy(if engine_config.maintenance.backup_watch_batches {
+        atlas_engine::BackupPolicy {
+            enabled: engine_config.maintenance.backup_before_write,
+            keep: engine_config.maintenance.backup_keep.clamp(1, 2),
+        }
+    } else {
+        atlas_engine::BackupPolicy::disabled()
+    });
+
+    // One backup at watch start, after the watcher is subscribed so a file
+    // edit that lands during the snapshot is still observed.
+    if engine_config.maintenance.backup_before_write {
+        let store = atlas_store_sqlite::Store::open(&db_path)
+            .context("cannot open database for watch backup")?;
+        atlas_engine::pre_write_backup(
+            &store,
+            &db_path,
+            &atlas_engine::BackupPolicy {
+                enabled: true,
+                keep: engine_config.maintenance.backup_keep.clamp(1, 2),
+            },
+            false,
+        )?;
+    }
 
     if !json_output {
         println!(

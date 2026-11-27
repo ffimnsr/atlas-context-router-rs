@@ -37,6 +37,8 @@ pub struct BuildOptions {
     pub namespace_qualified_names: bool,
     /// External (config-driven) parsers registered before the scan.
     pub external_parsers: Vec<ExternalParserConfig>,
+    /// Pre-write backup policy for `worldtree.db`.
+    pub backup: crate::backup::BackupPolicy,
 }
 
 impl Default for BuildOptions {
@@ -49,6 +51,7 @@ impl Default for BuildOptions {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: Vec::new(),
+            backup: crate::backup::BackupPolicy::default(),
         }
     }
 }
@@ -63,12 +66,15 @@ pub struct BuildSummary {
     pub parse_errors: usize,
     pub chunk_upsert_failures: usize,
     pub call_target_reconcile_failures: usize,
+    pub mention_resolved: usize,
+    pub mention_ambiguous: usize,
     pub nodes_inserted: usize,
     pub edges_inserted: usize,
     pub warnings: Vec<String>,
     pub budget_counters: BuildUpdateBudgetCounters,
     pub budget: BudgetReport,
     pub reachability: crate::reachability::ReachabilitySummary,
+    pub backup: Option<atlas_store_sqlite::BackupInfo>,
     pub elapsed_ms: u128,
 }
 
@@ -95,6 +101,7 @@ pub fn build_graph(
 
     let mut store =
         Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
+    let backup_info = crate::backup::pre_write_backup(&store, db_path, &opts.backup, opts.dry_run)?;
     let source_repo_id = opts
         .source_repo_id
         .clone()
@@ -128,6 +135,9 @@ pub fn build_graph(
     let stored_hashes: HashMap<String, String> = store
         .file_hashes_for_repo(&source_repo_id)
         .context("cannot read stored hashes")?;
+    let stored_parser_keys: HashMap<String, String> = store
+        .file_parser_keys_for_repo(&source_repo_id)
+        .context("cannot read stored parser keys")?;
 
     let (all_files, scan_stats) = collect_supported_files_with_stats(
         repo_root,
@@ -188,8 +198,13 @@ pub fn build_graph(
                 continue;
             }
         };
+        let parser_key = registry
+            .language_for(&rel_str)
+            .and_then(|language| atlas_parser::language_cache_key(&language));
 
-        if stored_hashes.get(&rel_str).is_some_and(|h| h == &hash) {
+        if stored_hashes.get(&rel_str).is_some_and(|h| h == &hash)
+            && stored_parser_keys.get(&rel_str) == parser_key.as_ref()
+        {
             skipped_unchanged += 1;
             continue;
         }
@@ -293,6 +308,14 @@ pub fn build_graph(
                         owners.owner_for_path(&pf.path),
                     )
                     .with_context(|| format!("cannot store owner metadata for {}", pf.path))?;
+                if let Some(parser_key) = registry
+                    .language_for(&pf.path)
+                    .and_then(|language| atlas_parser::language_cache_key(&language))
+                {
+                    store
+                        .set_file_parser_key_for_repo(&source_repo_id, &pf.path, &parser_key)
+                        .with_context(|| format!("cannot store parser key for {}", pf.path))?;
+                }
             }
             total_nodes += n;
             total_edges += e;
@@ -346,6 +369,29 @@ pub fn build_graph(
 
     let (budget_counters, budget_report) = budget.finish();
     let mut warnings = Vec::new();
+    let mut mention_resolved = 0usize;
+    let mut mention_ambiguous = 0usize;
+    if !opts.dry_run {
+        match crate::doc_mentions::refresh_doc_mentions(&mut store, repo_root, &source_repo_id) {
+            Ok(summary) => {
+                mention_resolved = summary.resolved;
+                mention_ambiguous = summary.ambiguous;
+            }
+            Err(err) => warnings.push(format!("doc mention resolution degraded: {err:#}")),
+        }
+    }
+    if !opts.dry_run {
+        match store.fold_duplicate_edges_for_repo(&source_repo_id) {
+            Ok(fold) => {
+                tracing::debug!(
+                    groups_folded = fold.groups_folded,
+                    rows_removed = fold.rows_removed,
+                    "duplicate edge fold complete"
+                );
+            }
+            Err(err) => warnings.push(format!("duplicate edge folding degraded: {err:#}")),
+        }
+    }
     if chunk_upsert_failures > 0 {
         let suffix = if chunk_upsert_failures == 1 { "" } else { "s" };
         warnings.push(format!(
@@ -371,12 +417,15 @@ pub fn build_graph(
         parse_errors,
         chunk_upsert_failures,
         call_target_reconcile_failures,
+        mention_resolved,
+        mention_ambiguous,
         nodes_inserted: total_nodes,
         edges_inserted: total_edges,
         warnings,
         budget_counters,
         budget: budget_report,
         reachability,
+        backup: backup_info,
         elapsed_ms: started.elapsed().as_millis(),
     };
 
@@ -525,6 +574,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![external],
+                backup: crate::backup::BackupPolicy::default(),
             },
         )
         .unwrap();
@@ -568,6 +618,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![external],
+                backup: crate::backup::BackupPolicy::default(),
             },
         )
         .expect("plugin failure is a per-file parse error, not a build abort");
@@ -670,6 +721,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![],
+                backup: crate::backup::BackupPolicy::default(),
             },
         )
         .unwrap();
@@ -724,6 +776,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![],
+                backup: crate::backup::BackupPolicy::default(),
             },
         )
         .unwrap();
@@ -767,6 +820,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![],
+                backup: crate::backup::BackupPolicy::default(),
             },
         )
         .unwrap();
@@ -815,6 +869,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![],
+                backup: crate::backup::BackupPolicy::default(),
             },
         )
         .unwrap();
@@ -896,6 +951,7 @@ mod tests {
                 source_repo_id: Some(repo_a_id.clone()),
                 namespace_qualified_names: true,
                 external_parsers: vec![],
+                backup: crate::backup::BackupPolicy::default(),
             },
         )
         .unwrap();
@@ -910,6 +966,7 @@ mod tests {
                 source_repo_id: Some(repo_b_id.clone()),
                 namespace_qualified_names: true,
                 external_parsers: vec![],
+                backup: crate::backup::BackupPolicy::default(),
             },
         )
         .unwrap();

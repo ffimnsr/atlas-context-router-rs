@@ -9,6 +9,34 @@ use serde_json::Value;
 
 pub(super) fn typed_input_schema_for(name: &str) -> Option<Value> {
     match name {
+        "ask_graph" => Some(typed_schema_with_descriptions::<AskGraphArgsSchema>(&[
+            (
+                "properties/question",
+                "Natural-language question about the repository.",
+            ),
+            ("properties/mode", "Traversal order: bfs (default) or dfs."),
+            (
+                "properties/depth",
+                "Maximum traversal depth, 1-6 (default 3).",
+            ),
+            (
+                "properties/budget",
+                "Approximate token budget for the rendered answer (default 2000).",
+            ),
+            (
+                "properties/edge_kinds",
+                "Edge kinds to traverse (default: calls, references, imports, contains, implements, extends, tests).",
+            ),
+            (
+                "properties/seeds",
+                "Explicit seed symbols: qualified name, unique name, or repo-relative file path.",
+            ),
+            (
+                "properties/no_doc_demotion",
+                "Keep docs and test nodes at full score (default false).",
+            ),
+            ("properties/output_format", DEFAULT_OUTPUT_DESCRIPTION),
+        ])),
         "query_graph" => Some(typed_schema_with_descriptions::<QueryGraphArgsSchema>(&[
             (
                 "properties/text",

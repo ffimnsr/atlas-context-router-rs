@@ -351,6 +351,23 @@ fn status_payload(ctx: StatusPayloadContext<'_>) -> serde_json::Value {
     let repo_id = stable_repo_id(Utf8Path::new(ctx.repo));
     let repo_fingerprint = stable_repo_fingerprint(Utf8Path::new(ctx.repo), None);
     let parser_fingerprint_state = parser_fingerprint_state(ctx.store, ctx.repo, ctx.config);
+    let confidence_mix = ctx
+        .store
+        .and_then(|store| store.confidence_mix_for_repo(&repo_id).ok());
+    let parser_revisions: Vec<serde_json::Value> = atlas_parser::language_revisions()
+        .into_iter()
+        .map(|(language, revision)| serde_json::json!({ "language": language, "revision": revision }))
+        .collect();
+    let parser_re_extract_count = ctx.store.and_then(|store| {
+        let expected: std::collections::HashMap<String, String> =
+            atlas_parser::language_revisions()
+                .into_iter()
+                .filter_map(|(language, _)| {
+                    atlas_parser::language_cache_key(language).map(|key| (language.to_owned(), key))
+                })
+                .collect();
+        store.count_parser_key_drift(&repo_id, &expected).ok()
+    });
     serde_json::json!({
         "ok": diagnostics.ok,
         "error_code": diagnostics.error_code,
@@ -381,6 +398,9 @@ fn status_payload(ctx: StatusPayloadContext<'_>) -> serde_json::Value {
         "indexed_file_count": ctx.stats.file_count,
         "node_count": ctx.stats.node_count,
         "edge_count": ctx.stats.edge_count,
+        "confidence_mix": confidence_mix,
+        "parser_revisions": parser_revisions,
+        "next_build_re_extract_count": parser_re_extract_count,
         "nodes_by_kind": ctx.stats.nodes_by_kind,
         "languages": ctx.stats.languages,
         "last_indexed_at": ctx.stats.last_indexed_at,
@@ -443,6 +463,9 @@ fn status_fail_closed_payload(
         "indexed_file_count": 0,
         "node_count": 0,
         "edge_count": 0,
+        "confidence_mix": serde_json::Value::Null,
+        "parser_revisions": Vec::<serde_json::Value>::new(),
+        "next_build_re_extract_count": serde_json::Value::Null,
         "nodes_by_kind": Vec::<(String, i64)>::new(),
         "languages": Vec::<String>::new(),
         "last_indexed_at": serde_json::Value::Null,
@@ -528,6 +551,35 @@ pub fn run_status(cli: &Cli) -> Result<()> {
         println!("Files     : {}", stats.file_count);
         println!("Nodes     : {}", stats.node_count);
         println!("Edges     : {}", stats.edge_count);
+        if let Some(mix) = store
+            .single_source_repo_id()
+            .ok()
+            .flatten()
+            .and_then(|repo_id| store.confidence_mix_for_repo(&repo_id).ok())
+        {
+            println!(
+                "Provenance: extracted={} inferred={} ambiguous={}",
+                mix.extracted, mix.inferred, mix.ambiguous
+            );
+        }
+        let revisions = atlas_parser::language_revisions()
+            .into_iter()
+            .map(|(language, revision)| format!("{language}=r{revision}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("Parsers   : {revisions}");
+        if let Some(expected) = Some(
+            atlas_parser::language_revisions()
+                .into_iter()
+                .filter_map(|(language, _)| {
+                    atlas_parser::language_cache_key(language).map(|key| (language.to_owned(), key))
+                })
+                .collect::<std::collections::HashMap<_, _>>(),
+        ) && let Ok(Some(repo_id)) = store.single_source_repo_id()
+            && let Ok(drift) = store.count_parser_key_drift(&repo_id, &expected)
+        {
+            println!("Next build re-extract: {drift} file(s)");
+        }
         if !stats.languages.is_empty() {
             println!("Languages : {}", stats.languages.join(", "));
         }

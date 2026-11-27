@@ -1,8 +1,11 @@
 use rusqlite::Connection;
 
+mod ask;
+mod backup;
 mod build_state;
 mod context;
 mod directory_trie;
+mod evidence;
 mod file_scan;
 mod graph;
 mod helpers;
@@ -17,9 +20,15 @@ mod search;
 mod taxonomy;
 mod trace;
 
+pub use self::ask::{ask_candidates, edges_touching};
+pub use self::backup::{
+    BackupInfo, backup_sqlite_database, backup_timestamp, list_backups, newest_backup,
+    prune_backups, worldtree_backup_path,
+};
 pub use self::build_state::{BuildFinishStats, GraphBuildState, GraphBuildStatus};
 pub use self::context::{ConfidenceTierEdge, SemanticReferenceEdge};
 pub use self::directory_trie::{DirectoryTrie, TrieNode};
+pub use self::evidence::{FoldSummary, MAX_ALSO_SEEN};
 pub use self::graph::{MAX_NODE_LIST_LIMIT, NodeListFilter, NodeListPage};
 pub use self::history::{
     HistoricalEdge, HistoricalNode, HistoryStatusSummary, StoredCommit, StoredEdgeHistory,
@@ -28,7 +37,8 @@ pub use self::history::{
 pub use self::recovery::{GraphRecoveryMode, GraphStoreRecovery, GraphStoreRecoveryError};
 pub use self::retrieval::{DEFAULT_TRIEHI_MIN_CHUNKS, VectorScope};
 pub use self::trace::{
-    TraceDirection, TraceNode, TraceOptions, TracePath, TracePathResult, TraceResult,
+    PathConfidence, TraceDirection, TraceNode, TraceOptions, TracePath, TracePathResult,
+    TraceResult,
 };
 
 pub type DanglingEdge = (i64, String, String, String, &'static str);

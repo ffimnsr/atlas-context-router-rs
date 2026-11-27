@@ -46,8 +46,17 @@ fn run_cli() -> anyhow::Result<()> {
         Command::Build { .. } => commands::run_build(&cli),
         Command::Update { .. } => commands::run_update(&cli),
         Command::Status { .. } => commands::run_status(&cli),
+        Command::Backup { .. } => commands::run_backup(&cli),
         Command::DetectChanges { .. } => commands::run_detect_changes(&cli),
         Command::Query { .. } => commands::run_query(&cli),
+        Command::Ask { .. } => {
+            let code = commands::run_ask(&cli)?;
+            if code == 0 {
+                Ok(())
+            } else {
+                std::process::exit(i32::from(code));
+            }
+        }
         Command::Symbols { .. } => commands::run_symbols(&cli),
         Command::Trace { .. } => commands::run_trace(&cli),
         Command::Man { .. } => commands::run_man(&cli),

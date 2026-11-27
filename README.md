@@ -710,6 +710,44 @@ atlas doctor
 atlas db-check
 ```
 
+## Natural-language questions (`atlas ask`)
+
+`atlas ask` answers a phrase with a deterministic, token-budgeted subgraph. It uses lexical scoring plus graph traversal only: no LLM, no embeddings, no network.
+
+```bash
+atlas ask "how does build persist edges" --depth 2 --budget 1200
+atlas ask "where is retry handled" --mode dfs
+atlas ask "auth token refresh" --seed src/auth.rs --json
+```
+
+Exit codes are scoped to this command: `0` answer, `3` ambiguous refusal (question exactly matches two or more node names; candidates are listed), `4` no match. `query_graph` keeps its exact-symbol contract; use `ask_graph` over MCP for the same behavior.
+
+## Backups and restore
+
+Every non-dry-run `atlas build` and `atlas update` takes an online, WAL-safe snapshot of `.atlas/worldtree.db` before writing, then runs `PRAGMA quick_check` on the copy. Backup or quick-check failure aborts the run; `--no-backup` skips the snapshot explicitly.
+
+```bash
+atlas backup                    # worldtree.db, keep 2
+atlas backup --db all --keep 2  # worldtree + context + session
+```
+
+Config lives in `.atlas/config.toml`:
+
+```toml
+[maintenance]
+backup_before_write = true
+backup_keep = 2          # valid range 1..=2; larger values are rejected
+backup_watch_batches = false
+```
+
+At most two `worldtree-<UTC>.db` backups are kept under `.atlas/backups/`; rotation runs after every successful backup. Watch mode takes one backup at start and skips per-batch snapshots unless `backup_watch_batches = true`.
+
+Restore is manual:
+
+1. Stop every Atlas process (CLI, MCP server, watch loop).
+2. Copy the chosen backup over `.atlas/worldtree.db`.
+3. Run `atlas db-check`, then `atlas status`.
+
 ## Call Tracing (`atlas trace`)
 
 `atlas trace` follows call chains from one symbol: upward to its callers, downward to its callees, or both. It follows `calls` edges by default, resolves every hop to a real graph node, and can return the shortest call path to another symbol.
@@ -920,6 +958,7 @@ The MCP server (`atlas serve`) exposes these tools to agents:
 | `tool_search` | Search visible exported MCP tools by name/title/description with explicit score factors and typo-tolerant fuzzy name matching |
 | `tool_help` | Runtime manual for one visible exported MCP tool by exact name |
 | `man` | Namespace-aware manual alias for exported MCP tools |
+| `ask_graph` | Natural-language question → deterministic, token-budgeted subgraph with seeds, nodes, edges, and provenance evidence |
 | `query_graph` | Keyword search with optional `regex` SQL-UDF filter; returns compact symbol list |
 | `list_symbols` | Paginated symbol inventory with kind/language/subpath filters and total counts |
 | `batch_query_graph` | Run up to 20 `query_graph` searches in a single round-trip |

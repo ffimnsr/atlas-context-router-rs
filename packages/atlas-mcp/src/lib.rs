@@ -15,6 +15,7 @@
 //! | `tool_help`               | Runtime manual for one visible exported MCP tool         |
 //! | `man`                     | Namespace-aware manual alias for exported MCP tools      |
 //! | `query_graph`             | FTS5 keyword search, returns compact symbol list only    |
+//! | `ask_graph`               | Natural-language question → deterministic subgraph       |
 //! | `batch_query_graph`       | Run up to 20 query_graph searches in one round-trip     |
 //! | `get_impact_radius`       | Graph traversal from changed files                       |
 //! | `get_review_context`      | Review bundle: symbols, neighbors, risk summary          |

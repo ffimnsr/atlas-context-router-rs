@@ -222,6 +222,16 @@ fn run_registered_updates(
         ..MultiRepoBudgetAggregate::default()
     };
 
+    let no_backup = matches!(
+        &cli.command,
+        Command::Update {
+            no_backup: true,
+            ..
+        }
+    );
+    if no_backup {
+        eprintln!("Backup skipped (--no-backup)");
+    }
     for registration in registrations {
         if !registration.root.exists() {
             aggregate.failed_repo_count += 1;
@@ -317,6 +327,7 @@ fn run_registered_updates(
                 namespace_qualified_names: registration.relationship.kind
                     != RepoRelationshipKind::Root,
                 external_parsers: config.parsers.external.clone(),
+                backup: super::backup_policy(config, no_backup),
             },
         );
         match result {
@@ -473,6 +484,16 @@ pub fn run_update(cli: &Cli) -> Result<()> {
         _ => unreachable!(),
     };
     let repo = resolve_repo(cli)?;
+    let no_backup = matches!(
+        &cli.command,
+        Command::Update {
+            no_backup: true,
+            ..
+        }
+    );
+    if no_backup {
+        eprintln!("Backup skipped (--no-backup)");
+    }
     let mut adapter = CliAdapter::open(&repo);
     if let Some(ref mut a) = adapter {
         a.before_command("update");
@@ -595,6 +616,7 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                     source_repo_id: Some(source_repo_id.clone()),
                     namespace_qualified_names: false,
                     external_parsers: config.parsers.external.clone(),
+                    backup: super::backup_policy(&config, no_backup),
                 },
             )
             .map(|summary| atlas_engine::UpdateSummary {
@@ -605,12 +627,15 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                 parse_errors: summary.parse_errors,
                 chunk_upsert_failures: summary.chunk_upsert_failures,
                 call_target_reconcile_failures: summary.call_target_reconcile_failures,
+                mention_resolved: summary.mention_resolved,
+                mention_ambiguous: summary.mention_ambiguous,
                 nodes_updated: summary.nodes_inserted,
                 edges_updated: summary.edges_inserted,
                 warnings: summary.warnings,
                 budget_counters: summary.budget_counters,
                 budget: summary.budget,
                 reachability: summary.reachability,
+                backup: summary.backup,
                 elapsed_ms: summary.elapsed_ms,
             })
         } else {
@@ -626,6 +651,7 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                     source_repo_id: Some(source_repo_id.clone()),
                     namespace_qualified_names: false,
                     external_parsers: config.parsers.external.clone(),
+                    backup: super::backup_policy(&config, no_backup),
                 },
             )
         };
@@ -735,6 +761,9 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                     "call_target_reconcile_failures": summary.call_target_reconcile_failures,
                     "nodes_updated": summary.nodes_updated,
                     "edges_updated": summary.edges_updated,
+                    "mention_resolved": summary.mention_resolved,
+                    "mention_ambiguous": summary.mention_ambiguous,
+                    "backup": summary.backup,
                     "warnings": summary.warnings,
                     "budget": summary.budget,
                     "budget_counters": summary.budget_counters,
@@ -800,6 +829,11 @@ pub fn run_update(cli: &Cli) -> Result<()> {
             }
             print_summary_value("Nodes", summary.nodes_updated);
             print_summary_value("Edges", summary.edges_updated);
+            print_summary_value("Doc mentions", summary.mention_resolved);
+            print_summary_value("Mention ambiguity", summary.mention_ambiguous);
+            if let Some(backup) = &summary.backup {
+                print_summary_value("Backup", &backup.path);
+            }
             if let Some(reason) = &summary.budget_counters.budget_stop_reason {
                 print_summary_value("Budget stop reason", reason);
             }

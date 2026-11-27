@@ -16,7 +16,9 @@ pub mod error_codes;
 pub mod health;
 pub mod kinds;
 pub mod model;
+pub mod provenance;
 pub mod readiness;
+pub mod text_safe;
 
 pub use budget::{
     BudgetHitBehavior, BudgetLimitRule, BudgetManager, BudgetNamespace, BudgetOutcomeClass,
@@ -56,7 +58,11 @@ pub use model::{
     TruncationMeta, WorkflowCallChain, WorkflowComponent, WorkflowFocusNode, WorkflowSummary,
     context_ranking_evidence_legend, ranking_evidence_legend,
 };
+pub use provenance::{
+    ConfidenceMix, EdgeEvidence, ProvenanceLabel, edge_evidence, provenance_label,
+};
 pub use readiness::{
     GraphExecutionState, GraphReadiness, GraphReadinessInput, GraphToolRequirement, IntegrityState,
     ReadinessOverride, ReadinessVerdict,
 };
+pub use text_safe::{is_safe_command_arg, redact_secrets_before_truncate, sanitize_model_text};

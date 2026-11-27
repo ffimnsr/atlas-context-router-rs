@@ -15,6 +15,7 @@ const TOOL_REGISTRY_SNAPSHOT: &[&str] = &[
     "analyze_patterns",
     "analyze_remove",
     "analyze_safety",
+    "ask_graph",
     "assess_risk",
     "batch_query_graph",
     "broker_status",
@@ -537,8 +538,8 @@ fn tool_list_matches_registry_snapshot() {
 fn exported_tools_match_dispatch_and_inventory_count() {
     assert_eq!(
         TOOL_REGISTRY_SNAPSHOT.len(),
-        84,
-        "documented inventory must contain exactly 84 tools"
+        85,
+        "documented inventory must contain exactly 85 tools"
     );
 
     let exported = tool_descriptors()
@@ -550,7 +551,7 @@ fn exported_tools_match_dispatch_and_inventory_count() {
         .map(|name| (*name).to_owned())
         .collect::<BTreeSet<_>>();
 
-    assert_eq!(exported.len(), 84, "live tools/list must export 84 tools");
+    assert_eq!(exported.len(), 85, "live tools/list must export 85 tools");
     assert_eq!(
         exported, dispatch,
         "tools/list registry and dispatch known-name set drifted"

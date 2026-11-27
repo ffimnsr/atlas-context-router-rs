@@ -10,6 +10,24 @@ use serde_json::{Value, json};
 pub(super) fn tools() -> Vec<Value> {
     vec![
         json!({
+                "name": "ask_graph",
+                "description": "Ask a natural-language question about the repository and get a deterministic, token-budgeted subgraph (seeds, nodes, edges, and rendered text). Lexical scoring plus graph traversal only: no LLM, no embeddings, no network. Use query_graph for exact symbol lookup; use ask_graph when the user gives a phrase or intent instead of an identifier. Refuses with candidates when the question is exactly two or more node names and reports no_match when nothing matches.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string", "description": "Natural-language question about the repository." },
+                        "mode": { "type": "string", "description": "Traversal order: bfs (default) or dfs." },
+                        "depth": { "type": "integer", "description": "Maximum traversal depth, 1-6 (default 3)." },
+                        "budget": { "type": "integer", "description": "Approximate token budget for the rendered answer (default 2000)." },
+                        "edge_kinds": { "type": "array", "items": { "type": "string" }, "description": "Edge kinds to traverse (default: calls, references, imports, contains, implements, extends, tests)." },
+                        "seeds": { "type": "array", "items": { "type": "string" }, "description": "Explicit seed symbols: qualified name, unique name, or repo-relative file path." },
+                        "no_doc_demotion": { "type": "boolean", "description": "Keep docs and test nodes at full score (default false)." },
+                        "output_format": { "type": "string", "description": DEFAULT_OUTPUT_DESCRIPTION }
+                    },
+                    "required": ["question"]
+                }
+        }),
+        json!({
                 "name": "embed_chunks",
                 "description": "Generate and persist embeddings for retrieval chunks that do not have a vector yet. Requires `[search.embedding] url` in `.atlas/config.toml`; the default model is the CPU-friendly `all-minilm`. Ollama-style backends auto-download a missing model before embedding; OpenAI-compatible backends require the model to be provisioned already. Set dry_run=true to count pending chunks without calling the provider. After vectors exist, query_graph with hybrid=true (or `[search] hybrid_enabled = true`) fuses lexical and vector results with Reciprocal Rank Fusion.",
                 "inputSchema": {

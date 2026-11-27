@@ -6,13 +6,14 @@
 //! with deterministic node order and tie-breaking so repeated runs produce the
 //! same partition.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::Context;
 use atlas_core::kinds::EdgeKind;
 use atlas_core::model::{Edge, Node};
 use atlas_store_sqlite::Store;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 pub const COMMUNITY_ALGORITHM: &str = "louvain";
 
@@ -22,6 +23,14 @@ pub struct CommunityDetectionOptions {
     pub resolution: f64,
     pub max_levels: usize,
     pub persist: bool,
+    /// Hold out nodes above this degree percentile during partitioning.
+    pub exclude_hubs_percentile: Option<f64>,
+    /// Re-partition communities larger than this fraction of all nodes.
+    pub split_max_fraction: f64,
+    /// Re-split communities below this internal/incident cohesion.
+    pub cohesion_split_threshold: f64,
+    /// Modularity weight for low-confidence (ambiguous) edges.
+    pub ambiguous_weight: f64,
 }
 
 impl Default for CommunityDetectionOptions {
@@ -31,6 +40,10 @@ impl Default for CommunityDetectionOptions {
             resolution: 1.0,
             max_levels: 10,
             persist: true,
+            exclude_hubs_percentile: None,
+            split_max_fraction: 0.25,
+            cohesion_split_threshold: 0.05,
+            ambiguous_weight: 0.5,
         }
     }
 }
@@ -40,6 +53,7 @@ pub struct DetectedCommunity {
     pub name: String,
     pub member_count: usize,
     pub dominant_module: Option<String>,
+    pub member_signature: String,
     pub members: Vec<String>,
 }
 
@@ -65,7 +79,7 @@ pub fn detect_communities(
     let nodes = store.list_all_nodes().context("cannot list graph nodes")?;
     let edges = store.list_all_edges().context("cannot list graph edges")?;
     let mut warnings = Vec::new();
-    let (qnames, adjacency) = build_graph(&nodes, &edges);
+    let (qnames, adjacency) = build_graph(&nodes, &edges, options.ambiguous_weight);
     let node_count = qnames.len();
     if node_count == 0 {
         return Ok(CommunityDetectionReport {
@@ -81,7 +95,8 @@ pub fn detect_communities(
         });
     }
 
-    let (membership, modularity) = louvain(&adjacency, options.resolution, options.max_levels);
+    let membership = partition_graph(&adjacency, options);
+    let modularity = modularity(&adjacency, &membership, options.resolution);
     let edge_count = adjacency
         .iter()
         .map(|neighbours| neighbours.len())
@@ -117,6 +132,7 @@ pub fn detect_communities(
                     .unwrap_or_else(|| "community".to_owned()),
                 member_count: members.len(),
                 dominant_module,
+                member_signature: membership_signature(&members),
                 members,
             }
         })
@@ -125,8 +141,10 @@ pub fn detect_communities(
         right
             .member_count
             .cmp(&left.member_count)
-            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.members.cmp(&right.members))
     });
+    let previous = load_previous_communities(store)?;
+    remap_previous_names(&mut communities, &previous);
     uniquify_names(&mut communities);
 
     let mut persisted = false;
@@ -153,7 +171,11 @@ pub fn detect_communities(
     })
 }
 
-fn build_graph(nodes: &[Node], edges: &[Edge]) -> (Vec<String>, Vec<BTreeMap<usize, f64>>) {
+fn build_graph(
+    nodes: &[Node],
+    edges: &[Edge],
+    ambiguous_weight: f64,
+) -> (Vec<String>, Vec<BTreeMap<usize, f64>>) {
     let mut qnames = nodes
         .iter()
         .filter(|node| {
@@ -195,10 +217,177 @@ fn build_graph(nodes: &[Node], edges: &[Edge]) -> (Vec<String>, Vec<BTreeMap<usi
         if source == target {
             continue;
         }
-        *adjacency[source].entry(target).or_insert(0.0) += 1.0;
-        *adjacency[target].entry(source).or_insert(0.0) += 1.0;
+        let weight =
+            match atlas_core::provenance_label(edge.confidence, edge.confidence_tier.as_deref()) {
+                atlas_core::ProvenanceLabel::Ambiguous => ambiguous_weight.max(0.0),
+                _ => 1.0,
+            };
+        if weight <= 0.0 {
+            continue;
+        }
+        *adjacency[source].entry(target).or_insert(0.0) += weight;
+        *adjacency[target].entry(source).or_insert(0.0) += weight;
     }
     (qnames, adjacency)
+}
+
+/// Partition the graph with optional hub exclusion, oversize splits, and
+/// low-cohesion splits.
+fn partition_graph(
+    adjacency: &[BTreeMap<usize, f64>],
+    options: &CommunityDetectionOptions,
+) -> Vec<usize> {
+    let node_count = adjacency.len();
+    if node_count == 0 {
+        return Vec::new();
+    }
+    let mut membership = if let Some(percentile) = options.exclude_hubs_percentile {
+        partition_with_hub_exclusion(adjacency, options, percentile)
+    } else {
+        louvain(adjacency, options.resolution, options.max_levels).0
+    };
+    apply_split_passes(adjacency, &mut membership, options);
+    compact_partition(&membership).0
+}
+
+fn partition_with_hub_exclusion(
+    adjacency: &[BTreeMap<usize, f64>],
+    options: &CommunityDetectionOptions,
+    percentile: f64,
+) -> Vec<usize> {
+    let node_count = adjacency.len();
+    let mut degrees: Vec<f64> = adjacency
+        .iter()
+        .map(|neighbours| neighbours.values().sum::<f64>())
+        .collect();
+    degrees.sort_by(|left, right| left.total_cmp(right));
+    let index = ((percentile.clamp(0.0, 1.0) * node_count as f64).ceil() as usize)
+        .saturating_sub(1)
+        .min(node_count.saturating_sub(1));
+    let threshold = degrees[index];
+    let kept: Vec<usize> = (0..node_count)
+        .filter(|node| {
+            adjacency[*node].values().sum::<f64>() <= threshold && !adjacency[*node].is_empty()
+        })
+        .collect();
+    if kept.len() < 2 {
+        return louvain(adjacency, options.resolution, options.max_levels).0;
+    }
+    let mut sub_index = HashMap::with_capacity(kept.len());
+    for (position, node) in kept.iter().enumerate() {
+        sub_index.insert(*node, position);
+    }
+    let mut sub_adjacency = vec![BTreeMap::new(); kept.len()];
+    for (position, node) in kept.iter().enumerate() {
+        for (neighbour, weight) in &adjacency[*node] {
+            if let Some(target) = sub_index.get(neighbour) {
+                sub_adjacency[position].insert(*target, *weight);
+            }
+        }
+    }
+    let (sub_membership, _) = louvain(&sub_adjacency, options.resolution, options.max_levels);
+    let mut membership = vec![usize::MAX; node_count];
+    for (position, node) in kept.iter().enumerate() {
+        membership[*node] = sub_membership[position];
+    }
+    let mut next_label = membership
+        .iter()
+        .copied()
+        .filter(|label| *label != usize::MAX)
+        .max()
+        .map_or(0, |max| max + 1);
+    for node in 0..node_count {
+        if membership[node] != usize::MAX {
+            continue;
+        }
+        let mut votes: BTreeMap<usize, usize> = BTreeMap::new();
+        for neighbour in adjacency[node].keys() {
+            let label = membership[*neighbour];
+            if label != usize::MAX {
+                *votes.entry(label).or_insert(0) += 1;
+            }
+        }
+        let best = votes
+            .into_iter()
+            .max_by(|left, right| left.1.cmp(&right.1).then_with(|| right.0.cmp(&left.0)))
+            .map(|(label, _)| label);
+        membership[node] = best.unwrap_or_else(|| {
+            let label = next_label;
+            next_label += 1;
+            label
+        });
+    }
+    membership
+}
+
+fn apply_split_passes(
+    adjacency: &[BTreeMap<usize, f64>],
+    membership: &mut [usize],
+    options: &CommunityDetectionOptions,
+) {
+    let node_count = adjacency.len();
+    for _ in 0..2 {
+        let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (node, label) in membership.iter().enumerate() {
+            groups.entry(*label).or_default().push(node);
+        }
+        let mut next_label = membership.iter().copied().max().map_or(0, |max| max + 1);
+        let mut changed = false;
+        for members in groups.into_values() {
+            let oversized = members.len() >= 10
+                && (members.len() as f64) > options.split_max_fraction * node_count as f64;
+            let low_cohesion = members.len() >= 50
+                && cohesion(adjacency, &members) < options.cohesion_split_threshold;
+            if !oversized && !low_cohesion {
+                continue;
+            }
+            let mut sub_index = HashMap::with_capacity(members.len());
+            for (position, node) in members.iter().enumerate() {
+                sub_index.insert(*node, position);
+            }
+            let mut sub_adjacency = vec![BTreeMap::new(); members.len()];
+            for (position, node) in members.iter().enumerate() {
+                for (neighbour, weight) in &adjacency[*node] {
+                    if let Some(target) = sub_index.get(neighbour) {
+                        sub_adjacency[position].insert(*target, *weight);
+                    }
+                }
+            }
+            let (sub_membership, _) =
+                louvain(&sub_adjacency, options.resolution, options.max_levels);
+            let (sub_membership, sub_count) = compact_partition(&sub_membership);
+            if sub_count <= 1 {
+                continue;
+            }
+            for (position, node) in members.iter().enumerate() {
+                membership[*node] = next_label + sub_membership[position];
+            }
+            next_label += sub_count;
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn cohesion(adjacency: &[BTreeMap<usize, f64>], members: &[usize]) -> f64 {
+    let member_set: std::collections::HashSet<usize> = members.iter().copied().collect();
+    let mut internal = 0.0;
+    let mut incident = 0.0;
+    for node in members {
+        for (neighbour, weight) in &adjacency[*node] {
+            incident += weight;
+            if member_set.contains(neighbour) {
+                internal += weight;
+            }
+        }
+    }
+    if incident <= 0.0 {
+        0.0
+    } else {
+        internal / incident
+    }
 }
 
 /// Standard Louvain: local moving followed by graph aggregation. Returns the
@@ -396,6 +585,92 @@ fn module_prefix(path: &str) -> String {
     }
 }
 
+fn membership_signature(members: &[String]) -> String {
+    let mut sorted: Vec<&String> = members.iter().collect();
+    sorted.sort();
+    let mut hasher = Sha256::new();
+    for member in sorted {
+        hasher.update(member.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()[..16]
+        .to_owned()
+}
+
+struct PreviousCommunity {
+    name: String,
+    members: BTreeSet<String>,
+    signature: String,
+}
+
+fn load_previous_communities(store: &Store) -> anyhow::Result<Vec<PreviousCommunity>> {
+    let mut previous = Vec::new();
+    for community in store
+        .list_communities()
+        .context("cannot list communities")?
+    {
+        if community.algorithm.as_deref() != Some(COMMUNITY_ALGORITHM) {
+            continue;
+        }
+        let members: Vec<String> = store
+            .get_community_nodes(community.id)
+            .context("cannot list community members")?
+            .into_iter()
+            .map(|membership| membership.node_qualified_name)
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        previous.push(PreviousCommunity {
+            name: community.name,
+            signature: membership_signature(&members),
+            members: members.into_iter().collect(),
+        });
+    }
+    previous.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(previous)
+}
+
+/// Keep a previous name only when the membership signature matches or the
+/// overlap is a strict majority of both sets. Greedy max-overlap, one-to-one.
+fn remap_previous_names(communities: &mut [DetectedCommunity], previous: &[PreviousCommunity]) {
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    for community in communities.iter_mut() {
+        let mut best: Option<(&PreviousCommunity, usize)> = None;
+        for candidate in previous {
+            if used.contains(&candidate.name) {
+                continue;
+            }
+            let overlap = community
+                .members
+                .iter()
+                .filter(|member| candidate.members.contains(*member))
+                .count();
+            if overlap == 0 {
+                continue;
+            }
+            let better = best.is_none_or(|(_, best_overlap)| overlap > best_overlap);
+            if better {
+                best = Some((candidate, overlap));
+            }
+        }
+        let Some((candidate, overlap)) = best else {
+            continue;
+        };
+        let signature_match = candidate.signature == community.member_signature;
+        let strict_majority =
+            overlap * 2 > community.members.len() && overlap * 2 > candidate.members.len();
+        if signature_match || strict_majority {
+            community.name = candidate.name.clone();
+            used.insert(candidate.name.clone());
+        }
+    }
+}
+
 fn uniquify_names(communities: &mut [DetectedCommunity]) {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for community in communities {
@@ -422,6 +697,9 @@ fn persist_communities(store: &Store, communities: &[DetectedCommunity]) -> anyh
         let id = store
             .create_community(&community.name, Some(COMMUNITY_ALGORITHM), Some(0), None)
             .with_context(|| format!("cannot create community {}", community.name))?;
+        store
+            .set_community_signature(id, &community.member_signature)
+            .context("cannot store community signature")?;
         for member in &community.members {
             store
                 .add_community_node(id, member)
@@ -461,6 +739,92 @@ mod tests {
         assert_eq!(membership[4], membership[5]);
         assert_ne!(membership[0], membership[3]);
         assert!(modularity > 0.3, "modularity was {modularity}");
+    }
+
+    #[test]
+    fn consecutive_detections_keep_names_and_signatures() {
+        use atlas_core::{Edge, EdgeKind, NodeId, NodeKind, ParsedFile};
+        let mut store = Store::open(":memory:").unwrap();
+        store.migrate().unwrap();
+        let make_node = |name: &str| atlas_core::Node {
+            id: NodeId::UNSET,
+            kind: NodeKind::Function,
+            name: name.to_owned(),
+            qualified_name: format!("src/{name}.rs::fn::{name}"),
+            file_path: format!("src/{name}.rs"),
+            line_start: 1,
+            line_end: 2,
+            language: "rust".to_owned(),
+            parent_name: None,
+            params: None,
+            return_type: None,
+            modifiers: None,
+            is_test: false,
+            file_hash: "h".to_owned(),
+            extra_json: serde_json::Value::Null,
+            repo_provenance: None,
+        };
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let nodes: Vec<_> = names.iter().map(|name| make_node(name)).collect();
+        let mut edges = Vec::new();
+        for (left, right) in [
+            ("a", "b"),
+            ("b", "c"),
+            ("a", "c"),
+            ("d", "e"),
+            ("e", "f"),
+            ("d", "f"),
+        ] {
+            edges.push(Edge {
+                id: 0,
+                kind: EdgeKind::Calls,
+                source_qn: format!("src/{left}.rs::fn::{left}"),
+                target_qn: format!("src/{right}.rs::fn::{right}"),
+                file_path: format!("src/{left}.rs"),
+                line: Some(1),
+                confidence: 1.0,
+                confidence_tier: Some("definite".to_owned()),
+                extra_json: serde_json::Value::Null,
+                repo_provenance: None,
+            });
+        }
+        let mut files: BTreeMap<String, Vec<atlas_core::Node>> = BTreeMap::new();
+        for node in nodes {
+            files.entry(node.file_path.clone()).or_default().push(node);
+        }
+        let parsed: Vec<ParsedFile> = files
+            .into_iter()
+            .map(|(path, nodes)| ParsedFile {
+                path: path.clone(),
+                language: Some("rust".to_owned()),
+                hash: "h".to_owned(),
+                size: None,
+                nodes,
+                edges: edges
+                    .iter()
+                    .filter(|edge| edge.file_path == path)
+                    .cloned()
+                    .collect(),
+            })
+            .collect();
+        store
+            .replace_files_transactional_for_repo("repo_a", &parsed)
+            .unwrap();
+
+        let first = detect_communities(&store, &CommunityDetectionOptions::default()).unwrap();
+        let second = detect_communities(&store, &CommunityDetectionOptions::default()).unwrap();
+        let first_names: Vec<_> = first
+            .communities
+            .iter()
+            .map(|c| (c.name.clone(), c.member_signature.clone()))
+            .collect();
+        let second_names: Vec<_> = second
+            .communities
+            .iter()
+            .map(|c| (c.name.clone(), c.member_signature.clone()))
+            .collect();
+        assert_eq!(first_names, second_names);
+        assert_eq!(store.list_communities().unwrap().len(), 2);
     }
 
     #[test]

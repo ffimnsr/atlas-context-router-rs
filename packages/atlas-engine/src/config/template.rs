@@ -742,6 +742,42 @@ impl Config {
                 .to_owned(),
         );
 
+        lines.extend(render_section(
+            "hooks",
+            &[
+                (
+                    "search_guard",
+                    render_optional_string(Some(active.hooks.search_guard.as_str())),
+                ),
+                ("refresh_docs", active.hooks.refresh_docs.to_string()),
+            ],
+            active_mode,
+        ));
+        lines.push(
+            "# search_guard: off | nudge (default) | strict; guards fail open and never block"
+                .to_owned(),
+        );
+
+        lines.extend(render_section(
+            "maintenance",
+            &[
+                (
+                    "backup_before_write",
+                    active.maintenance.backup_before_write.to_string(),
+                ),
+                ("backup_keep", active.maintenance.backup_keep.to_string()),
+                (
+                    "backup_watch_batches",
+                    active.maintenance.backup_watch_batches.to_string(),
+                ),
+            ],
+            active_mode,
+        ));
+        lines.push(
+            "# backup_keep is capped at 2; quick-check-verified backups precede every graph write"
+                .to_owned(),
+        );
+
         Ok(lines.join("\n"))
     }
 

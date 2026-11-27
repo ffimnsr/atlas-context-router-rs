@@ -16,11 +16,13 @@ mod vec_index;
 pub const GRAPH_SCHEMA_VERSION: i32 = migrations::LATEST_VERSION;
 
 pub use store::{
-    BuildFinishStats, ConfidenceTierEdge, DEFAULT_TRIEHI_MIN_CHUNKS, DanglingEdge, DirectoryTrie,
-    GraphBuildState, GraphBuildStatus, GraphRecoveryMode, GraphStoreRecovery,
-    GraphStoreRecoveryError, HistoricalEdge, HistoricalNode, HistoryStatusSummary,
-    MAX_NODE_LIST_LIMIT, NodeListFilter, NodeListPage, SemanticReferenceEdge, Store, StoredCommit,
-    StoredEdgeHistory, StoredNodeHistory, StoredSnapshot, StoredSnapshotFile,
-    StoredSnapshotMembershipBlob, TraceDirection, TraceNode, TraceOptions, TracePath,
-    TracePathResult, TraceResult, TrieNode, VectorScope,
+    BackupInfo, BuildFinishStats, ConfidenceTierEdge, DEFAULT_TRIEHI_MIN_CHUNKS, DanglingEdge,
+    DirectoryTrie, FoldSummary, GraphBuildState, GraphBuildStatus, GraphRecoveryMode,
+    GraphStoreRecovery, GraphStoreRecoveryError, HistoricalEdge, HistoricalNode,
+    HistoryStatusSummary, MAX_ALSO_SEEN, MAX_NODE_LIST_LIMIT, NodeListFilter, NodeListPage,
+    PathConfidence, SemanticReferenceEdge, Store, StoredCommit, StoredEdgeHistory,
+    StoredNodeHistory, StoredSnapshot, StoredSnapshotFile, StoredSnapshotMembershipBlob,
+    TraceDirection, TraceNode, TraceOptions, TracePath, TracePathResult, TraceResult, TrieNode,
+    VectorScope, ask_candidates, backup_sqlite_database, backup_timestamp, edges_touching,
+    list_backups, newest_backup, prune_backups, worldtree_backup_path,
 };

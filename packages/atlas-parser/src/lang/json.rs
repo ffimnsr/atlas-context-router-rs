@@ -16,6 +16,9 @@ use crate::traits::{LangParser, ParseContext};
 
 pub struct JsonParser;
 
+/// Bump when JSON extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 impl LangParser for JsonParser {
     fn language_name(&self) -> std::borrow::Cow<'static, str> {
         "json".into()

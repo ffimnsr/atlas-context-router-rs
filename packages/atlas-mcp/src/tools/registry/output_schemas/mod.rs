@@ -2,6 +2,7 @@
 //! `outputSchema`, split per tool family.
 
 mod analysis;
+mod ask;
 mod content;
 mod discovery;
 mod graph;
@@ -16,6 +17,7 @@ mod session;
 mod taxonomy;
 
 pub(super) use analysis::*;
+pub(super) use ask::*;
 pub(super) use content::*;
 pub(super) use discovery::*;
 pub(super) use graph::*;

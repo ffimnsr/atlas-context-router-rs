@@ -1,10 +1,12 @@
 #![doc = include_str!("../README.md")]
 
 mod annotate;
+mod backup;
 mod build_budget;
 mod call_resolution;
 pub mod communities;
 pub mod config;
+mod doc_mentions;
 mod embedding;
 pub mod lang_policy;
 mod owner_graph;
@@ -23,12 +25,17 @@ mod update;
 mod update_files;
 pub mod watch;
 
+pub use backup::{BackupPolicy, backup_auxiliary_store, pre_write_backup};
 pub use build::{BuildOptions, BuildSummary};
 pub use communities::{
     COMMUNITY_ALGORITHM, CommunityDetectionOptions, CommunityDetectionReport, DetectedCommunity,
     detect_communities,
 };
-pub use config::{BuildRunBudget, Config, ConfigTemplateProfile, EmbeddingBackendConfig};
+pub use config::{
+    BuildRunBudget, Config, ConfigTemplateProfile, EmbeddingBackendConfig, HooksConfig,
+    MaintenanceConfig, SearchGuardMode,
+};
+pub use doc_mentions::{MentionPassSummary, refresh_doc_mentions};
 pub use doctor::{
     DoctorCheck, DoctorCheckDetails, SHARED_DOCTOR_CHECKS, SchemaProbe, canonical_check_names,
     connection_mode_check, path_canonicality_check, probe_content_schema, probe_graph_schema,

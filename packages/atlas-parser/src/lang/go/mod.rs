@@ -8,6 +8,9 @@ mod calls;
 mod declarations;
 mod facts;
 
+/// Bump when Go extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 #[cfg(test)]
 mod tests;
 

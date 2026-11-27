@@ -9,7 +9,8 @@ use crate::lang::common::{
 use crate::query_helpers::{compile_static_query, run_query};
 use crate::traits::{LangParser, ParseContext};
 
-// SQ1 migration checklist:
+/// Bump when Python extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
 // - manual extraction below owns declaration walks, scope and qualified-name rules, import/reference detection,
 //   call-edge heuristics, and source metadata attachment
 // - keep public parser API, graph schema, and output contracts unchanged during query migration

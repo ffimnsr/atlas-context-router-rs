@@ -24,6 +24,11 @@ pub(super) fn parity_args(
             "exclude_subpaths": ["src/generated"],
             "output_format": "json"
         }),
+        "ask_graph" => json!({
+            "question": "compute",
+            "mode": "bfs",
+            "output_format": "json"
+        }),
         "batch_query_graph" => json!({
             "items": [{ "text": "compute" }, { "text": "handle_request" }],
             "output_format": "json"

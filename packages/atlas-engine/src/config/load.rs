@@ -50,6 +50,8 @@ impl Config {
         config.memory.validate()?;
         config.memory_embedding_backend()?;
         config.overview.validate()?;
+        config.hooks.validate()?;
+        config.maintenance.validate()?;
         config.reachability.validate()?;
         Ok(config)
     }

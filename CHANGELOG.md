@@ -8,6 +8,17 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 
 ### Features
 
+- add `ask_graph` MCP tool and `atlas ask` CLI surface: deterministic lexical question scoring plus BFS/DFS traversal, seed evidence, ambiguity refusal (exit 3), and no-match exit 4; `query_graph` keeps its exact-symbol contract
+- expose edge provenance (`extracted`/`inferred`/`ambiguous`) and folded `also_seen` evidence on `symbol_neighbors`, `trace_calls`, `ask_graph`, `list_graph_stats`, and `atlas status`; duplicate edge rows now fold into one winner at the end of build/update
+- rank equal-length trace routes by weakest-hop provenance and import-hub penalty, and report `path_confidence`, routes considered, and a direction retry hint
+- resolve Markdown inline-code citations to `References` edges with path-qualified confidence 1.0, bare-mention confidence 0.95, and no-guess ambiguity counting
+- add `.mcp.json`/`claude_desktop_config.json`/`mcp.json`/`mcp_servers.json` ingestion: servers, commands, packages, and env var names with shared global nodes; env values and args are never persisted
+- persist community member signatures, remap names by signature/strict-majority overlap, add hub-exclusion and cohesion/oversize split passes, and downweight ambiguous edges
+- capture `NOTE:`/`WHY:`/`HACK:`/`RATIONALE:` and docstring rationale on graph nodes, redacted before truncation; link decision bodies to code spans in `decision_symbol_links`
+- add per-language extractor revisions and `files.parser_key` so a single-language rule change re-extracts only that language; `atlas status` reports revisions and next-build drift
+- add `[hooks] search_guard` (off/nudge/strict, fails open) and shared `text_safe` sanitizer/redaction helpers
+- add backup-before-write safety: every non-dry-run build/update takes an online WAL-safe `worldtree.db` snapshot, verifies it with `PRAGMA quick_check`, and keeps at most two backups; add `atlas backup --db worldtree|context|session|all`, `--no-backup`, `[maintenance]` config, doctor inventory, and `.atlas/.gitignore` `backups/` policy
+
 - offload PHP, C++, C#, Java, Scala, Ruby, and Bash to runtime tree-sitter extractor profiles: the default build no longer links their grammar crates, and `[parsers.external]` `extractor` entries restore the same nodes, qualified names, and edges
 - add `ExternalExtractor` profile defaults, `ExternalLangParser::from_language` for preloaded grammars, and shared external parser validation; offloaded parser goldens stay byte-identical
 - add an `atlas doctor` warning for tracked files that use offloaded extensions without a registered parser

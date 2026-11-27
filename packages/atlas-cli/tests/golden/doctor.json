@@ -168,6 +168,21 @@
       }
     },
     {
+      "name": "backup_inventory",
+      "check": "backup_inventory",
+      "status": "pass",
+      "ok": true,
+      "message": "backup inventory normalized",
+      "detail": "backup inventory normalized",
+      "issue_code": null,
+      "details": {
+        "label": "backup_inventory",
+        "ok": true,
+        "issue_code": null,
+        "noncanonical_path_rows": null
+      }
+    },
+    {
       "name": "git_ls_files",
       "check": "git_ls_files",
       "status": "pass",
@@ -232,8 +247,8 @@
       "check": "schema_version",
       "status": "pass",
       "ok": true,
-      "message": "graph=21/21 content=12/12 session=20/20",
-      "detail": "graph=21/21 content=12/12 session=20/20",
+      "message": "graph=23/23 content=12/12 session=21/21",
+      "detail": "graph=23/23 content=12/12 session=21/21",
       "issue_code": null,
       "details": {
         "label": "schema_version",

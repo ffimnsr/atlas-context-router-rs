@@ -386,6 +386,29 @@ pub fn run_doctor(cli: &Cli) -> Result<()> {
         }
     }
 
+    // 6b. Backup inventory: at most two worldtree snapshots are kept.
+    let backup_dir = Path::new(&db_path_str)
+        .parent()
+        .map(|parent| parent.join("backups"))
+        .unwrap_or_else(|| Path::new(".atlas/backups").to_path_buf());
+    match atlas_store_sqlite::newest_backup(&backup_dir) {
+        Some((path, age_secs)) => {
+            let count = atlas_store_sqlite::list_backups(&backup_dir).len();
+            checks.push(CheckResult::pass(
+                "backup_inventory",
+                format!(
+                    "{count} backup(s); newest {} ({}s old)",
+                    path.display(),
+                    age_secs
+                ),
+            ));
+        }
+        None => checks.push(CheckResult::pass(
+            "backup_inventory",
+            "no backups yet; the next build/update creates one",
+        )),
+    }
+
     // 7. git ls-files reachable
     let tracked_files = match collect_files(Utf8Path::new(&repo), None) {
         Ok(files) => {

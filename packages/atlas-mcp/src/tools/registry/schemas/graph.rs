@@ -3,6 +3,20 @@ use super::*;
 #[allow(dead_code)]
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct AskGraphArgsSchema {
+    question: String,
+    mode: Option<String>,
+    depth: Option<u64>,
+    budget: Option<u64>,
+    edge_kinds: Option<Vec<String>>,
+    seeds: Option<Vec<String>>,
+    no_doc_demotion: Option<bool>,
+    output_format: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct QueryGraphArgsSchema {
     text: Option<String>,
     kind: Option<String>,

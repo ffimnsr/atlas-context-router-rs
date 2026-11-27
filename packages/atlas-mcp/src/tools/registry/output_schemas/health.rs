@@ -36,6 +36,17 @@ pub(crate) fn list_graph_stats_output_schema() -> Value {
             "file_count": { "type": "integer" },
             "node_count": { "type": "integer" },
             "edge_count": { "type": "integer" },
+            "confidence_mix": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "properties": {
+                    "extracted": { "type": "integer" },
+                    "inferred": { "type": "integer" },
+                    "ambiguous": { "type": "integer" },
+                    "by_tier": { "type": "object", "additionalProperties": { "type": "integer" } }
+                },
+                "required": ["extracted", "inferred", "ambiguous", "by_tier"]
+            },
             "nodes_by_kind": {
                 "type": "array",
                 "items": {
@@ -75,6 +86,7 @@ pub(crate) fn list_graph_stats_output_schema() -> Value {
             "file_count",
             "node_count",
             "edge_count",
+            "confidence_mix",
             "nodes_by_kind",
             "languages",
             "language_node_counts",
@@ -322,6 +334,17 @@ pub(crate) fn graph_build_output_schema() -> Value {
             "call_target_reconcile_failure_count": { "type": "integer" },
             "nodes_written": { "type": "integer" },
             "edges_written": { "type": "integer" },
+            "backup": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "properties": {
+                    "path": { "type": "string" },
+                    "bytes": { "type": "integer" },
+                    "duration_ms": { "type": "integer" },
+                    "quick_check_ok": { "type": "boolean" }
+                },
+                "required": ["path", "bytes", "duration_ms", "quick_check_ok"]
+            },
             "duration_ms": { "type": "integer" },
             "warnings": { "type": "array", "items": { "type": "string" } },
             "stages": { "type": "array", "items": { "$ref": "#/$defs/build_stage" } },

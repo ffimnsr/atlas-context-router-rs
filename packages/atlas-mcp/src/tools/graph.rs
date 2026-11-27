@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use atlas_core::{BudgetManager, BudgetStatus, RankingEvidence, SearchQuery};
+use atlas_core::{EdgeEvidence, edge_evidence, provenance_label};
 use atlas_review::normalize_qn_kind_tokens;
 use atlas_search::semantic as sem;
 use serde::Serialize;

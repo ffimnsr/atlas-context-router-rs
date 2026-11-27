@@ -24,6 +24,48 @@ fn parse_query_text_only() {
     }
 }
 #[test]
+fn parse_ask_question_and_flags() {
+    let cli = parse(&[
+        "atlas",
+        "ask",
+        "how do edges persist",
+        "--mode",
+        "dfs",
+        "--depth",
+        "2",
+        "--budget",
+        "900",
+        "--edge-kind",
+        "calls",
+        "--edge-kind",
+        "imports",
+        "--seed",
+        "src/lib.rs::fn::main",
+        "--no-doc-demotion",
+    ]);
+    if let Command::Ask {
+        question,
+        mode,
+        depth,
+        budget,
+        edge_kinds,
+        seeds,
+        no_doc_demotion,
+    } = cli.command
+    {
+        assert_eq!(question, "how do edges persist");
+        assert_eq!(mode, "dfs");
+        assert_eq!(depth, 2);
+        assert_eq!(budget, 900);
+        assert_eq!(edge_kinds, vec!["calls", "imports"]);
+        assert_eq!(seeds, vec!["src/lib.rs::fn::main"]);
+        assert!(no_doc_demotion);
+    } else {
+        panic!("expected Ask command");
+    }
+}
+
+#[test]
 fn parse_man_command() {
     let cli = parse(&["atlas", "man", "mcp", "query_graph"]);
     if let Command::Man {

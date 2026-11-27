@@ -300,6 +300,10 @@ fn execute_graph_operation(
                     namespace_qualified_names: false,
 
                     external_parsers: config.parsers.external.clone(),
+                    backup: atlas_engine::BackupPolicy {
+                        enabled: config.maintenance.backup_before_write,
+                        keep: config.maintenance.backup_keep.clamp(1, 2),
+                    },
                 },
             )
             .map(|summary| atlas_engine::UpdateSummary {
@@ -310,12 +314,15 @@ fn execute_graph_operation(
                 parse_errors: summary.parse_errors,
                 chunk_upsert_failures: summary.chunk_upsert_failures,
                 call_target_reconcile_failures: summary.call_target_reconcile_failures,
+                mention_resolved: summary.mention_resolved,
+                mention_ambiguous: summary.mention_ambiguous,
                 nodes_updated: summary.nodes_inserted,
                 edges_updated: summary.edges_inserted,
                 warnings: summary.warnings,
                 budget_counters: summary.budget_counters,
                 budget: summary.budget,
                 reachability: summary.reachability,
+                backup: summary.backup,
                 elapsed_ms: summary.elapsed_ms,
             })
         } else {
@@ -332,6 +339,10 @@ fn execute_graph_operation(
                     namespace_qualified_names: false,
 
                     external_parsers: config.parsers.external.clone(),
+                    backup: atlas_engine::BackupPolicy {
+                        enabled: config.maintenance.backup_before_write,
+                        keep: config.maintenance.backup_keep.clamp(1, 2),
+                    },
                 },
             )
         };
@@ -456,6 +467,7 @@ fn execute_graph_operation(
             "call_target_reconcile_failure_count": summary.call_target_reconcile_failures,
             "nodes_written": summary.nodes_updated,
             "edges_written": summary.edges_updated,
+            "backup": summary.backup,
             "duration_ms": summary.elapsed_ms as u64,
             "warnings": warnings,
             "stages": [
@@ -554,6 +566,10 @@ fn execute_graph_operation(
                 source_repo_id: Some(stable_repo_id(repo_root_path.as_path())),
                 namespace_qualified_names: false,
                 external_parsers: config.parsers.external.clone(),
+                backup: atlas_engine::BackupPolicy {
+                    enabled: config.maintenance.backup_before_write,
+                    keep: config.maintenance.backup_keep.clamp(1, 2),
+                },
             },
         );
 
@@ -677,6 +693,7 @@ fn execute_graph_operation(
             "call_target_reconcile_failure_count": summary.call_target_reconcile_failures,
             "nodes_written": summary.nodes_inserted,
             "edges_written": summary.edges_inserted,
+            "backup": summary.backup,
             "duration_ms": summary.elapsed_ms as u64,
             "warnings": warnings,
             "stages": [

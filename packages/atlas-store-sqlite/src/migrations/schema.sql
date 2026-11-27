@@ -1,5 +1,5 @@
--- schema_version: 21
-PRAGMA user_version = 21;
+-- schema_version: 23
+PRAGMA user_version = 23;
 
 -- table: atlas_provenance
 CREATE TABLE atlas_provenance ( singleton_key INTEGER PRIMARY KEY CHECK(singleton_key = 1), db_kind TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, last_opened_by TEXT NOT NULL, last_opened_at TEXT NOT NULL );
@@ -8,7 +8,7 @@ CREATE TABLE atlas_provenance ( singleton_key INTEGER PRIMARY KEY CHECK(singleto
 CREATE TABLE commits ( commit_sha TEXT NOT NULL, repo_id INTEGER NOT NULL REFERENCES repos (repo_id), parent_sha TEXT, author_name TEXT, author_email TEXT, author_time INTEGER NOT NULL, committer_time INTEGER NOT NULL, subject TEXT NOT NULL, message TEXT, indexed_at TEXT NOT NULL, indexed_ref TEXT, PRIMARY KEY (commit_sha, repo_id) );
 
 -- table: communities
-CREATE TABLE communities ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, algorithm TEXT, level INTEGER, parent_community_id INTEGER, extra_json TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(parent_community_id) REFERENCES communities(id) ON DELETE SET NULL );
+CREATE TABLE communities ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, algorithm TEXT, level INTEGER, parent_community_id INTEGER, extra_json TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, member_signature TEXT, FOREIGN KEY(parent_community_id) REFERENCES communities(id) ON DELETE SET NULL );
 
 -- table: community_nodes
 CREATE TABLE community_nodes ( community_id INTEGER NOT NULL, node_qualified_name TEXT NOT NULL, PRIMARY KEY (community_id, node_qualified_name), FOREIGN KEY(community_id) REFERENCES communities(id) ON DELETE CASCADE );
@@ -20,7 +20,7 @@ CREATE TABLE edge_history ( repo_id INTEGER NOT NULL REFERENCES repos (repo_id) 
 CREATE TABLE edges ( id INTEGER PRIMARY KEY, kind TEXT NOT NULL, source_qualified TEXT NOT NULL, target_qualified TEXT NOT NULL, file_path TEXT, line INTEGER, confidence REAL DEFAULT 1.0, confidence_tier TEXT, extra_json TEXT, source_repo_id TEXT NOT NULL );
 
 -- table: files
-CREATE TABLE files ( path TEXT NOT NULL, language TEXT, hash TEXT NOT NULL, size INTEGER, indexed_at TEXT NOT NULL, owner_id TEXT, owner_kind TEXT, owner_root TEXT, owner_manifest_path TEXT, owner_name TEXT, source_repo_id TEXT NOT NULL, PRIMARY KEY (source_repo_id, path) );
+CREATE TABLE files ( path TEXT NOT NULL, language TEXT, hash TEXT NOT NULL, size INTEGER, indexed_at TEXT NOT NULL, owner_id TEXT, owner_kind TEXT, owner_root TEXT, owner_manifest_path TEXT, owner_name TEXT, source_repo_id TEXT NOT NULL, parser_key TEXT, PRIMARY KEY (source_repo_id, path) );
 
 -- table: flow_memberships
 CREATE TABLE "flow_memberships" ( flow_id INTEGER NOT NULL, node_qualified_name TEXT NOT NULL, position INTEGER, role TEXT, extra_json TEXT, PRIMARY KEY (flow_id, node_qualified_name), FOREIGN KEY(flow_id) REFERENCES flows(id) ON DELETE CASCADE );

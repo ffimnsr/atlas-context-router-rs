@@ -10,6 +10,7 @@ use crate::cli::{Cli, Command};
 
 use super::{db_path, print_json};
 
+mod guard;
 mod runtime;
 
 #[cfg(test)]
@@ -57,17 +58,30 @@ pub fn run_hook(cli: &Cli) -> Result<()> {
 
     let result = record_agent_event(AgentEventRequest {
         repo_root: repo.clone(),
-        graph_db_path,
+        graph_db_path: graph_db_path.clone(),
         frontend,
         event: event.to_owned(),
         session_id: None,
         agent_id: None,
-        payload,
+        payload: payload.clone(),
         source: AgentEventSource::Hook,
     })?;
 
+    let is_pre_tool_use = resolve_hook_policy(event)
+        .map(|policy| policy.canonical_event == "pre-tool-use")
+        .unwrap_or(false);
+    let guard_decision = is_pre_tool_use
+        .then(|| guard::evaluate(&repo, &graph_db_path, &payload))
+        .flatten();
+
     if cli.json {
-        print_json("hook", hook_result_json(&repo, result))?;
+        let mut value = hook_result_json(&repo, result);
+        if let Some(decision) = &guard_decision {
+            guard::emit(true, decision, &mut value);
+        }
+        print_json("hook", value)?;
+    } else if let Some(decision) = &guard_decision {
+        guard::emit(false, decision, &mut Value::Null);
     }
 
     Ok(())

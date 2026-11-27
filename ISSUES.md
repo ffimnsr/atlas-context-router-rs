@@ -246,29 +246,29 @@ Rules:
 
 #### Phase 1 — Edge provenance and `also_seen`
 
-- [ ] add `packages/atlas-core/src/provenance.rs` with `ProvenanceLabel::{Extracted, Inferred, Ambiguous}` and `provenance_label(confidence: f32, tier: Option<&str>)` mapping tiers `definite`, `same_file`, `imports`, `markdown_link` to `Extracted`, tiers `text`, `same_package`, and receiver tiers to `Inferred`, and unknown tier or `confidence < 0.5` to `Ambiguous`
-- [ ] add unit tests covering every existing `confidence_tier` string emitted by `packages/atlas-parser`, an unknown tier, and the `0.5` boundary
-- [ ] fold duplicate `(source_qn, target_qn, kind)` edge rows during engine assemble into one winner row (highest confidence) plus `extra_json.also_seen` entries `{file_path, line, confidence, confidence_tier}`, capped at 8 and sorted weakest first
-- [ ] add `Store::edge_evidence(&Edge) -> Vec<EdgeEvidence>` returning the row plus its `also_seen` copies
-- [ ] include `evidence` arrays on edges in `symbol_neighbors` and `trace_calls` structured output
-- [ ] add `confidence_mix { extracted, inferred, ambiguous, by_tier }` to `list_graph_stats` output and `atlas --json status`
-- [ ] add tests for fold ordering, cap enforcement, idempotent re-feed of already-folded rows, and stats grouping
+- [x] add `packages/atlas-core/src/provenance.rs` with `ProvenanceLabel::{Extracted, Inferred, Ambiguous}` and `provenance_label(confidence: f32, tier: Option<&str>)` mapping tiers `definite`, `same_file`, `imports`, `markdown_link` to `Extracted`, tiers `text`, `same_package`, and receiver tiers to `Inferred`, and unknown tier or `confidence < 0.5` to `Ambiguous`
+- [x] add unit tests covering every existing `confidence_tier` string emitted by `packages/atlas-parser`, an unknown tier, and the `0.5` boundary
+- [x] fold duplicate `(source_qn, target_qn, kind)` edge rows during engine assemble into one winner row (highest confidence) plus `extra_json.also_seen` entries `{file_path, line, confidence, confidence_tier}`, capped at 8 and sorted weakest first
+- [x] add `Store::edge_evidence(&Edge) -> Vec<EdgeEvidence>` returning the row plus its `also_seen` copies
+- [x] include `evidence` arrays on edges in `symbol_neighbors` and `trace_calls` structured output
+- [x] add `confidence_mix { extracted, inferred, ambiguous, by_tier }` to `list_graph_stats` output and `atlas --json status`
+- [x] add tests for fold ordering, cap enforcement, idempotent re-feed of already-folded rows, and stats grouping
 
 #### Phase 2 — Ask surface
 
-- [ ] add `packages/atlas-search/src/ask.rs` with `AskOptions { question, mode: AskMode, depth: u32, token_budget: usize, edge_kinds: Vec<EdgeKind>, seeds: Vec<String>, demote_docs: bool }` and `AskResult { seeds, nodes, edges, truncated, ambiguity, warnings, rendered }`
-- [ ] implement single-pass node scoring in `ask.rs` with exact/prefix/substring tiers on `name` and `qualified_name` tail, file-path segment bonus, rationale/extra-json bonus, IDF weighting, squared term-coverage scaling, and the constants from plan §2.2
-- [ ] implement seed selection in `ask.rs`: top 3 by score with 0.2 gap-ratio cutoff, per-normalized-label dedup, and a per-term guarantee seed for every query term with any match, excluding relational intent words from the guarantee
-- [ ] implement test/doc demotion in `ask.rs`: multiplier 0.3 for `is_test` nodes, doc-suffix paths, and docs directories unless the question contains test/doc words
-- [ ] add `packages/atlas-search/src/ask_render.rs` rendering a token-budgeted text subgraph with seeds-first ordering so seeds survive truncation, plus a truncation footer
-- [ ] implement refusal semantics in `ask.rs`: question exactly equal to 2+ node names returns an `AmbiguityReport` with up to 5 candidates; no match returns an empty result with a no-match message; near-tie warning when top two scores are within 10%
-- [ ] add explicit `seeds` resolution in `ask.rs` accepting qualified name, unique node name, or repo-relative file path; unresolved seeds are reported, never guessed
-- [ ] add `atlas ask` CLI command in `packages/atlas-cli/src/commands/ask.rs` with `--mode bfs|dfs`, `--depth`, `--budget`, `--edge-kind` (repeatable), `--seed` (repeatable), `--no-doc-demotion`, and `--json`
-- [ ] document and test `atlas ask` exit codes: 0 answer, 3 ambiguous refusal, 4 no match (scoped to `ask` only)
-- [ ] add MCP `ask_graph` tool in `packages/atlas-mcp/src/tools/ask.rs` with a stable-object result contract and output schema in `packages/atlas-mcp/src/tools/registry/output_schemas/ask.rs`
-- [ ] regenerate `MCP_TOOLS.md` through the existing descriptor flow and add a registry test asserting the `ask_graph` descriptor
-- [ ] update `packages/atlas-cli/skill-data/core/SKILL.md` with the ask workflow and keep `packages/atlas-cli/src/skills.rs` and install tests aligned
-- [ ] add tests for tier scoring, coverage scaling, per-term seed guarantee, demotion, refusal, near-tie warning, budget truncation, MCP output schema, and CLI flag parsing
+- [x] add `packages/atlas-search/src/ask.rs` with `AskOptions { question, mode: AskMode, depth: u32, token_budget: usize, edge_kinds: Vec<EdgeKind>, seeds: Vec<String>, demote_docs: bool }` and `AskResult { seeds, nodes, edges, truncated, ambiguity, warnings, rendered }`
+- [x] implement single-pass node scoring in `ask.rs` with exact/prefix/substring tiers on `name` and `qualified_name` tail, file-path segment bonus, rationale/extra-json bonus, IDF weighting, squared term-coverage scaling, and the constants from plan §2.2
+- [x] implement seed selection in `ask.rs`: top 3 by score with 0.2 gap-ratio cutoff, per-normalized-label dedup, and a per-term guarantee seed for every query term with any match, excluding relational intent words from the guarantee
+- [x] implement test/doc demotion in `ask.rs`: multiplier 0.3 for `is_test` nodes, doc-suffix paths, and docs directories unless the question contains test/doc words
+- [x] add `packages/atlas-search/src/ask_render.rs` rendering a token-budgeted text subgraph with seeds-first ordering so seeds survive truncation, plus a truncation footer
+- [x] implement refusal semantics in `ask.rs`: question exactly equal to 2+ node names returns an `AmbiguityReport` with up to 5 candidates; no match returns an empty result with a no-match message; near-tie warning when top two scores are within 10%
+- [x] add explicit `seeds` resolution in `ask.rs` accepting qualified name, unique node name, or repo-relative file path; unresolved seeds are reported, never guessed
+- [x] add `atlas ask` CLI command in `packages/atlas-cli/src/commands/ask.rs` with `--mode bfs|dfs`, `--depth`, `--budget`, `--edge-kind` (repeatable), `--seed` (repeatable), `--no-doc-demotion`, and `--json`
+- [x] document and test `atlas ask` exit codes: 0 answer, 3 ambiguous refusal, 4 no match (scoped to `ask` only)
+- [x] add MCP `ask_graph` tool in `packages/atlas-mcp/src/tools/ask.rs` with a stable-object result contract and output schema in `packages/atlas-mcp/src/tools/registry/output_schemas/ask.rs`
+- [x] regenerate `MCP_TOOLS.md` through the existing descriptor flow and add a registry test asserting the `ask_graph` descriptor
+- [x] update `packages/atlas-cli/skill-data/core/SKILL.md` with the ask workflow and keep `packages/atlas-cli/src/skills.rs` and install tests aligned
+- [x] add tests for tier scoring, coverage scaling, per-term seed guarantee, demotion, refusal, near-tie warning, budget truncation, MCP output schema, and CLI flag parsing
 
 #### Phase 3 — Path evidence
 
@@ -327,12 +327,12 @@ Rules:
 
 #### Phase 8 — MCP config ingestion
 
-- [ ] add exact-basename dispatch to the parser registry for `.mcp.json`, `claude_desktop_config.json`, `mcp.json`, and `mcp_servers.json`
-- [ ] add `packages/atlas-parser/src/lang/mcp_config.rs` with a 1 MiB size cap that routes malformed JSON to the normal parse-error path
-- [ ] emit nodes per plan §2.8: file node, `mcp_server` as `Module` with transport metadata, `mcp_command` as `Import` with global QN `mcp::command::<name>`, `mcp_package` as `Package` with global QN `mcp::package::<id>`, and `env_var` as `Constant` with global QN `mcp::env::<NAME>`
-- [ ] emit edges per plan §2.8: `Contains` file→server, `References` server→command and server→package, and `References` server→env with `extra_json.relation = "requires_env"` and tier `mcp_env`
-- [ ] never read env var values and never persist server args; pass every label through `sanitize_model_text`
-- [ ] add tests proving two configs sharing a package and env name produce shared nodes, a secret env value never appears in any node/edge/`extra_json`, and oversize plus malformed inputs are rejected without panic
+- [x] add exact-basename dispatch to the parser registry for `.mcp.json`, `claude_desktop_config.json`, `mcp.json`, and `mcp_servers.json`
+- [x] add `packages/atlas-parser/src/lang/mcp_config.rs` with a 1 MiB size cap that routes malformed JSON to the normal parse-error path
+- [x] emit nodes per plan §2.8: file node, `mcp_server` as `Module` with transport metadata, `mcp_command` as `Import` with global QN `mcp::command::<name>`, `mcp_package` as `Package` with global QN `mcp::package::<id>`, and `env_var` as `Constant` with global QN `mcp::env::<NAME>`
+- [x] emit edges per plan §2.8: `Contains` file→server, `References` server→command and server→package, and `References` server→env with `extra_json.relation = "requires_env"` and tier `mcp_env`
+- [x] never read env var values and never persist server args; pass every label through `sanitize_model_text`
+- [x] add tests proving two configs sharing a package and env name produce shared nodes, a secret env value never appears in any node/edge/`extra_json`, and oversize plus malformed inputs are rejected without panic
 
 #### Phase 9 — Per-language cache invalidation
 

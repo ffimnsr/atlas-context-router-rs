@@ -24,6 +24,9 @@ use crate::traits::{LangParser, ParseContext};
 
 pub struct MarkdownParser;
 
+/// Bump when Markdown extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 impl LangParser for MarkdownParser {
     fn language_name(&self) -> std::borrow::Cow<'static, str> {
         "markdown".into()
@@ -163,6 +166,13 @@ fn walk_markdown_blocks(
                 };
                 let heading_path = format!("{}.{}", parent_path, path_segment);
                 let heading_qn = format!("{}::heading::{}", ctx.rel_path, heading_path);
+                let mentions = extract_section_mentions(child, ctx.source);
+                let mut heading_extra = serde_json::json!({"level": level, "path": heading_path});
+                if !mentions.is_empty()
+                    && let Some(object) = heading_extra.as_object_mut()
+                {
+                    object.insert("mentions".to_owned(), serde_json::json!(mentions));
+                }
                 nodes.push(Node {
                     id: NodeId::UNSET,
                     kind: NodeKind::Module,
@@ -178,7 +188,7 @@ fn walk_markdown_blocks(
                     modifiers: None,
                     is_test: false,
                     file_hash: ctx.file_hash.to_owned(),
-                    extra_json: serde_json::json!({ "level": level, "path": heading_path }),
+                    extra_json: heading_extra,
                     repo_provenance: None,
                 });
                 edges.push(contains_edge(
@@ -343,6 +353,80 @@ fn scan_links(
     }
 }
 
+/// Maximum inline-code mention markers recorded per heading section.
+const MAX_SECTION_MENTIONS: usize = 32;
+
+/// Collect identifier-like inline-code spans from one section.
+///
+/// Fenced code blocks are skipped so examples do not become doc→symbol
+/// citations. Each mention carries its 1-based source line for resolution
+/// evidence.
+fn extract_section_mentions(section: TsNode<'_>, source: &[u8]) -> Vec<serde_json::Value> {
+    let range = section.byte_range();
+    if range.start >= range.end || range.end > source.len() {
+        return Vec::new();
+    }
+    let start_row = section.start_position().row;
+    let mut mentions = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut in_fence = false;
+    for (line_offset, line) in source[range.clone()]
+        .split(|byte| *byte == b'\n')
+        .enumerate()
+    {
+        let line_number = (start_row + line_offset + 1) as u32;
+        let text = String::from_utf8_lossy(line);
+        let trimmed = text.trim_start();
+        if line_offset > 0 && trimmed.starts_with('#') {
+            break;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let bytes = line;
+        let mut index = 0usize;
+        while index < bytes.len() {
+            if bytes[index] != b'`' {
+                index += 1;
+                continue;
+            }
+            let content_start = index + 1;
+            let Some(relative_end) = bytes[content_start..].iter().position(|byte| *byte == b'`')
+            else {
+                break;
+            };
+            let content_end = content_start + relative_end;
+            if let Ok(candidate) = std::str::from_utf8(&bytes[content_start..content_end]) {
+                let candidate = candidate.trim();
+                if is_mention_text(candidate) && seen.insert(candidate.to_owned()) {
+                    mentions.push(serde_json::json!({ "text": candidate, "line": line_number }));
+                    if mentions.len() >= MAX_SECTION_MENTIONS {
+                        return mentions;
+                    }
+                }
+            }
+            index = content_end + 1;
+        }
+    }
+    mentions
+}
+
+fn is_mention_text(candidate: &str) -> bool {
+    if candidate.is_empty() || candidate.len() > 200 || candidate.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if !candidate.chars().any(|ch| ch.is_alphanumeric()) {
+        return false;
+    }
+    candidate.chars().all(|ch| {
+        ch.is_alphanumeric() || matches!(ch, '_' | '.' | ':' | '/' | '-' | '#' | '(' | ')')
+    })
+}
+
 fn first_heading(node: TsNode<'_>) -> Option<TsNode<'_>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
@@ -466,6 +550,40 @@ mod tests {
                 .any(|node| node.qualified_name == "README.md::code::1")
         );
         assert!(pf.edges.iter().any(|edge| edge.kind == EdgeKind::Imports));
+    }
+
+    #[test]
+    fn extracts_identifier_mentions_and_skips_fenced_code() {
+        let pf = parse(
+            "# Intro\n\nSee `Widget` and `src/lib.rs::Widget::render`.\n\n```rust\nlet ignored = `not_a_mention`;\n```\n\n## Usage\n\nCall `render()` sparingly.\n",
+        );
+        let intro = pf
+            .nodes
+            .iter()
+            .find(|node| node.qualified_name.ends_with("document.intro"))
+            .expect("intro heading");
+        let mentions = intro
+            .extra_json
+            .get("mentions")
+            .and_then(|value| value.as_array())
+            .expect("mentions array");
+        assert_eq!(mentions.len(), 2);
+        assert_eq!(mentions[0]["text"], "Widget");
+        assert_eq!(mentions[0]["line"], 3);
+        assert_eq!(mentions[1]["text"], "src/lib.rs::Widget::render");
+        assert!(
+            !mentions
+                .iter()
+                .any(|mention| mention["text"] == "not_a_mention"),
+            "fenced code must not become a citation"
+        );
+
+        let usage = pf
+            .nodes
+            .iter()
+            .find(|node| node.qualified_name.ends_with("usage"))
+            .expect("usage heading");
+        assert_eq!(usage.extra_json["mentions"][0]["text"], "render()");
     }
 
     #[test]
