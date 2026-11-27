@@ -5,7 +5,7 @@ use super::Store;
 
 /// Canonical column list for `graph_build_state` row mapping; shared by the
 /// single-repo and multi-repo build status queries.
-const BUILD_STATUS_COLUMNS: &str = "repo_root, state, source_repo_id, files_discovered, files_processed, files_accepted, files_skipped_by_byte_budget, files_failed, bytes_accepted, bytes_skipped, nodes_written, edges_written, budget_stop_reason, last_built_at, last_error, recovery_mode, quarantine_path, updated_at, last_indexed_ref";
+const BUILD_STATUS_COLUMNS: &str = "repo_root, state, source_repo_id, files_discovered, files_processed, files_accepted, files_skipped_by_byte_budget, files_failed, bytes_accepted, bytes_skipped, nodes_written, edges_written, budget_stop_reason, last_built_at, last_error, recovery_mode, quarantine_path, updated_at, last_indexed_ref, built_at_commit";
 
 /// Lifecycle state of the graph build for a given repo root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,8 @@ pub struct GraphBuildStatus {
     pub recovery_mode: Option<String>,
     pub quarantine_path: Option<String>,
     pub last_indexed_ref: Option<String>,
+    /// Commit SHA the graph was built at, from `git rev-parse HEAD`.
+    pub built_at_commit: Option<String>,
     pub updated_at: String,
 }
 
@@ -96,6 +98,7 @@ fn row_to_build_status(row: &Row<'_>) -> rusqlite::Result<GraphBuildStatus> {
         recovery_mode: row.get(15)?,
         quarantine_path: row.get(16)?,
         last_indexed_ref: row.get(18)?,
+        built_at_commit: row.get(19)?,
         updated_at: row.get(17)?,
     })
 }
@@ -241,6 +244,58 @@ impl Store {
             .optional()
             .map(|value| value.flatten())
             .map_err(|e| AtlasError::Db(e.to_string()))
+    }
+
+    /// Return the commit SHA the graph was built at.
+    pub fn built_at_commit(&self, repo_root: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        self.conn
+            .query_row(
+                "SELECT built_at_commit FROM graph_build_state WHERE repo_root = ?1",
+                params![repo_root],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|value| value.flatten())
+            .map_err(|e| AtlasError::Db(e.to_string()))
+    }
+
+    /// Return the newest non-null built commit across all registered repos.
+    pub fn latest_built_at_commit(&self) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        self.conn
+            .query_row(
+                "SELECT built_at_commit FROM graph_build_state
+                 WHERE built_at_commit IS NOT NULL
+                 ORDER BY updated_at DESC LIMIT 1",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|value| value.flatten())
+            .map_err(|e| AtlasError::Db(e.to_string()))
+    }
+
+    /// Record the commit SHA the graph was built at.
+    pub fn set_built_at_commit(
+        &self,
+        repo_root: &str,
+        source_repo_id: &str,
+        commit: &str,
+    ) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO graph_build_state
+                    (repo_root, source_repo_id, state, built_at_commit, updated_at)
+                 VALUES (?1, ?2, 'built', ?3, datetime('now'))
+                 ON CONFLICT(repo_root) DO UPDATE SET
+                    source_repo_id  = ?2,
+                    built_at_commit = ?3,
+                    updated_at      = datetime('now')",
+                params![repo_root, source_repo_id, commit],
+            )
+            .map_err(|e| AtlasError::Db(e.to_string()))?;
+        Ok(())
     }
 
     /// Record the git ref the graph state for `repo_root` was synced from.

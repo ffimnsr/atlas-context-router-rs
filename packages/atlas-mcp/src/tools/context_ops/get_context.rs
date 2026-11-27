@@ -528,6 +528,12 @@ pub(crate) fn tool_get_context(
         })
     };
     normalized_payload.insert("lookup".to_owned(), lookup);
+    if let ContextTarget::FilePath { path } = &request.target
+        && let Ok(Some(file_node)) = store.node_by_qname(path)
+        && let Some(synopsis) = file_node.extra_json.get("synopsis").cloned()
+    {
+        normalized_payload.insert("file_synopsis".to_owned(), synopsis);
+    }
     let mut warnings = if result.nodes.is_empty() {
         vec![error_message("node_not_found").to_owned()]
     } else {

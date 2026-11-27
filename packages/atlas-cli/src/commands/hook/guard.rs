@@ -5,7 +5,7 @@
 //! of indexed, fresh code once per session. Suggested commands quote only when
 //! `is_safe_command_arg` accepts the term.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use atlas_core::{GraphExecutionState, is_safe_command_arg, sanitize_model_text};
@@ -39,7 +39,7 @@ pub(crate) fn evaluate(repo: &str, db_path: &str, payload: &Value) -> Option<Gua
         .or_else(|| payload.get("input"))
         .and_then(Value::as_object);
 
-    let target = classify_target(&tool_name, input)?;
+    let target = classify_target(&tool_name, input, repo)?;
     if target.skip {
         return None;
     }
@@ -102,10 +102,9 @@ pub(crate) fn evaluate(repo: &str, db_path: &str, payload: &Value) -> Option<Gua
         .and_then(Value::as_str)
         .unwrap_or("default");
     let seen_key = format!("{session}|{}", target.key);
-    let already_seen = mark_seen(repo, &seen_key);
-    if already_seen && mode != atlas_engine::SearchGuardMode::Strict {
-        return None;
-    }
+    let prior = stage_for(repo, &seen_key);
+    let (deny, stage) = plan_decision(mode, fresh, prior)?;
+    record_stage(repo, &seen_key, stage);
 
     let mut text = String::new();
     if let Some(reason) = &target.reason {
@@ -130,15 +129,11 @@ pub(crate) fn evaluate(repo: &str, db_path: &str, payload: &Value) -> Option<Gua
         text.push_str(hint);
         text.push('\n');
     }
-    if !fresh {
-        text.push_str("(graph is stale; refresh with `atlas update` before trusting the hint)\n");
+    if let Some(note) = stale_note(fresh) {
+        text.push_str(note);
     }
     let text = sanitize_model_text(&text, 1_500);
 
-    let deny = mode == atlas_engine::SearchGuardMode::Strict
-        && fresh
-        && !already_seen
-        && target.kind.is_search();
     Some(GuardDecision { text, deny })
 }
 
@@ -186,6 +181,7 @@ struct GuardTarget {
 fn classify_target(
     tool_name: &str,
     input: Option<&serde_json::Map<String, Value>>,
+    repo: &str,
 ) -> Option<GuardTarget> {
     let tool_lower = tool_name.to_ascii_lowercase();
     if tool_lower == "grep" {
@@ -207,7 +203,7 @@ fn classify_target(
         let path = input
             .and_then(|input| input.get("file_path").or_else(|| input.get("path")))
             .and_then(Value::as_str)?;
-        return read_target(path);
+        return read_target(path, repo);
     }
 
     // Bash: inspect the command string for grep/rg or file-read commands.
@@ -250,7 +246,7 @@ fn classify_target(
             if token.starts_with('-') || token.starts_with('+') {
                 continue;
             }
-            if let Some(target) = read_target(token) {
+            if let Some(target) = read_target(token, repo) {
                 return Some(target);
             }
         }
@@ -258,30 +254,51 @@ fn classify_target(
     None
 }
 
-fn read_target(path: &str) -> Option<GuardTarget> {
+fn read_target(path: &str, repo: &str) -> Option<GuardTarget> {
     let path = path.trim().trim_matches(['"', '\'']);
     if path.is_empty() {
         return None;
     }
     let normalized = path.replace('\\', "/");
-    if normalized.contains("/.atlas/") || normalized.starts_with(".atlas/") {
-        return Some(GuardTarget {
-            kind: TargetKind::Read(normalized.clone()),
-            key: normalized,
-            reason: None,
-            skip: true,
-        });
+    if is_atlas_output(&normalized) {
+        return Some(skipped_read(normalized));
     }
-    let rel = normalized
-        .strip_prefix("./")
-        .unwrap_or(&normalized)
-        .to_owned();
+
+    let repo_normalized = Path::new(repo).to_string_lossy().replace('\\', "/");
+    let repo_normalized = repo_normalized.trim_end_matches('/');
+    let rel = if Path::new(&normalized).is_absolute() {
+        let Some(stripped) = normalized.strip_prefix(repo_normalized) else {
+            return Some(skipped_read(normalized));
+        };
+        stripped.trim_start_matches('/').to_owned()
+    } else {
+        if normalized == ".." || normalized.starts_with("../") {
+            return Some(skipped_read(normalized));
+        }
+        normalized
+            .strip_prefix("./")
+            .unwrap_or(&normalized)
+            .to_owned()
+    };
     Some(GuardTarget {
         kind: TargetKind::Read(rel.clone()),
         key: rel,
         reason: None,
         skip: false,
     })
+}
+
+fn is_atlas_output(normalized: &str) -> bool {
+    normalized.contains("/.atlas/") || normalized.starts_with(".atlas/")
+}
+
+fn skipped_read(normalized: String) -> GuardTarget {
+    GuardTarget {
+        kind: TargetKind::Read(normalized.clone()),
+        key: normalized,
+        reason: None,
+        skip: true,
+    }
 }
 
 fn identifier_terms(input: &str) -> Vec<String> {
@@ -315,26 +332,213 @@ fn push_term(terms: &mut Vec<String>, seen: &mut BTreeSet<String>, term: &str) {
     terms.push(lower);
 }
 
-/// Record the nudge target; returns true when it was already present.
-fn mark_seen(repo: &str, key: &str) -> bool {
-    let path = Path::new(repo).join(".atlas/hooks/guard-seen.json");
-    let mut seen: BTreeSet<String> = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-        .map(|entries| entries.into_iter().collect())
-        .unwrap_or_default();
-    let present = !seen.insert(key.to_owned());
-    while seen.len() > MAX_SEEN {
-        let Some(first) = seen.iter().next().cloned() else {
-            break;
-        };
-        seen.remove(&first);
+fn stale_note(fresh: bool) -> Option<&'static str> {
+    (!fresh).then_some("(graph is stale; refresh with `atlas update` before trusting the hint)\n")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Deny,
+    Nudge,
+}
+
+impl Stage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Nudge => "nudge",
+        }
     }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "deny" => Some(Self::Deny),
+            "nudge" => Some(Self::Nudge),
+            _ => None,
+        }
+    }
+}
+
+/// Decide the next guard action for one session/target pair.
+///
+/// - strict, first sighting of indexed fresh code: deny once (Read or Grep)
+/// - after a deny, restate exactly one nudge
+/// - otherwise nudge once per session/target, then stay silent
+fn plan_decision(
+    mode: atlas_engine::SearchGuardMode,
+    fresh: bool,
+    prior: Option<Stage>,
+) -> Option<(bool, Stage)> {
+    match prior {
+        Some(Stage::Nudge) => None,
+        Some(Stage::Deny) => Some((false, Stage::Nudge)),
+        None => {
+            if mode == atlas_engine::SearchGuardMode::Strict && fresh {
+                Some((true, Stage::Deny))
+            } else {
+                Some((false, Stage::Nudge))
+            }
+        }
+    }
+}
+
+/// Clear remembered guard state for one session so post-compact nudges restate.
+pub(crate) fn reset_session(repo: &str, session: &str) {
+    let path = stages_path(repo);
+    let mut stages = load_stages(&path);
+    let prefix = format!("{session}|");
+    stages.retain(|key, _| !key.starts_with(&prefix));
+    write_stages(&path, &stages);
+}
+
+fn stages_path(repo: &str) -> std::path::PathBuf {
+    Path::new(repo).join(".atlas/hooks/guard-seen.json")
+}
+
+fn load_stages(path: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_stages(path: &Path, stages: &BTreeMap<String, String>) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(raw) = serde_json::to_string(&seen.into_iter().collect::<Vec<_>>()) {
-        let _ = std::fs::write(&path, raw);
+    if let Ok(raw) = serde_json::to_string(stages) {
+        let _ = std::fs::write(path, raw);
     }
-    present
+}
+
+fn stage_for(repo: &str, key: &str) -> Option<Stage> {
+    load_stages(&stages_path(repo))
+        .get(key)
+        .and_then(|value| Stage::parse(value))
+}
+
+fn record_stage(repo: &str, key: &str, stage: Stage) {
+    let path = stages_path(repo);
+    let mut stages = load_stages(&path);
+    stages.insert(key.to_owned(), stage.as_str().to_owned());
+    while stages.len() > MAX_SEEN {
+        let Some(first) = stages.keys().next().cloned() else {
+            break;
+        };
+        stages.remove(&first);
+    }
+    write_stages(&path, &stages);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atlas_engine::SearchGuardMode;
+
+    fn input(value: Value) -> serde_json::Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn malformed_payloads_fail_open() {
+        assert!(classify_target("", None, "/repo").is_none());
+        assert!(classify_target("grep", None, "/repo").is_none());
+        let grep = input(json!({ "pattern": "!!!" }));
+        assert!(classify_target("grep", Some(&grep), "/repo").is_none());
+        let read = input(json!({ "file_path": 42 }));
+        assert!(classify_target("read", Some(&read), "/repo").is_none());
+        assert!(
+            evaluate(
+                "/nonexistent-atlas-repo",
+                "/nonexistent-atlas-repo/worldtree.db",
+                &json!({ "tool_name": "grep", "tool_input": { "pattern": "needle" } })
+            )
+            .is_none(),
+            "missing repo/config must fail open"
+        );
+    }
+
+    #[test]
+    fn out_of_project_and_atlas_reads_are_skipped() {
+        let outside = input(json!({ "file_path": "/etc/passwd" }));
+        let target = classify_target("read", Some(&outside), "/repo").unwrap();
+        assert!(target.skip);
+
+        let escape = input(json!({ "file_path": "../outside.rs" }));
+        let target = classify_target("read", Some(&escape), "/repo").unwrap();
+        assert!(target.skip);
+
+        let atlas = input(json!({ "file_path": ".atlas/worldtree.db" }));
+        let target = classify_target("read", Some(&atlas), "/repo").unwrap();
+        assert!(target.skip);
+
+        let inside = input(json!({ "file_path": "/repo/src/lib.rs" }));
+        let target = classify_target("read", Some(&inside), "/repo").unwrap();
+        assert!(!target.skip);
+        assert_eq!(target.key, "src/lib.rs");
+
+        let relative = input(json!({ "file_path": "./src/lib.rs" }));
+        let target = classify_target("read", Some(&relative), "/repo").unwrap();
+        assert!(!target.skip);
+        assert_eq!(target.key, "src/lib.rs");
+    }
+
+    #[test]
+    fn strict_denies_once_then_nudges_then_stays_silent() {
+        assert_eq!(
+            plan_decision(SearchGuardMode::Strict, true, None),
+            Some((true, Stage::Deny))
+        );
+        assert_eq!(
+            plan_decision(SearchGuardMode::Strict, true, Some(Stage::Deny)),
+            Some((false, Stage::Nudge))
+        );
+        assert_eq!(
+            plan_decision(SearchGuardMode::Strict, true, Some(Stage::Nudge)),
+            None
+        );
+    }
+
+    #[test]
+    fn strict_never_denies_stale_targets_and_nudge_mode_never_denies() {
+        assert_eq!(
+            plan_decision(SearchGuardMode::Strict, false, None),
+            Some((false, Stage::Nudge))
+        );
+        assert_eq!(
+            plan_decision(SearchGuardMode::Nudge, true, None),
+            Some((false, Stage::Nudge))
+        );
+    }
+
+    #[test]
+    fn stale_graphs_are_softened_never_hidden() {
+        assert!(stale_note(false).unwrap().contains("graph is stale"));
+        assert!(stale_note(true).is_none());
+    }
+
+    #[test]
+    fn nudge_budget_is_one_per_session_target_and_resets_on_compact() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().to_str().unwrap();
+        let key = "session-a|grep:needle";
+        assert_eq!(stage_for(repo, key), None);
+        record_stage(repo, key, Stage::Nudge);
+        assert_eq!(stage_for(repo, key), Some(Stage::Nudge));
+        assert_eq!(stage_for(repo, "session-b|grep:needle"), None);
+
+        reset_session(repo, "session-a");
+        assert_eq!(stage_for(repo, key), None);
+    }
+
+    #[test]
+    fn budget_eviction_keeps_state_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().to_str().unwrap();
+        for index in 0..MAX_SEEN + 10 {
+            record_stage(repo, &format!("session|key{index}"), Stage::Nudge);
+        }
+        let stages = load_stages(&stages_path(repo));
+        assert_eq!(stages.len(), MAX_SEEN);
+    }
 }

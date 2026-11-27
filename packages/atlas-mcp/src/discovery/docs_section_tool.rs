@@ -1,6 +1,7 @@
 //! MCP tool: `get_docs_section` — resolve a Markdown section by heading path/slug or line.
 
 use anyhow::{Context, Result};
+use atlas_core::{redact_secrets_before_truncate, sanitize_model_text};
 use atlas_review::{DocsSectionSelector, lookup_docs_section};
 use atlas_store_sqlite::Store;
 use serde::Serialize;
@@ -252,8 +253,8 @@ pub(crate) fn tool_get_docs_section(
             result.heading_level,
         ) {
             (Some(title), Some(path), Some(level)) => Some(DocsHeading {
-                title,
-                path,
+                title: sanitize_model_text(&title, 300),
+                path: sanitize_model_text(&path, 300),
                 level: u64::from(level),
             }),
             _ => None,
@@ -271,16 +272,25 @@ pub(crate) fn tool_get_docs_section(
         };
         let normalized = GetDocsSectionResult {
             tool: "get_docs_section",
-            file: result.file.clone(),
+            file: sanitize_model_text(&result.file, 400),
             selector_mode: selector.selector_mode.to_owned(),
             heading,
-            slug: result.heading_slug.clone(),
+            slug: result
+                .heading_slug
+                .as_deref()
+                .map(|slug| sanitize_model_text(slug, 300)),
             line_start: result.start_line.map(u64::from),
             line_end: result.end_line.map(u64::from),
-            content: result.content.clone(),
+            content: result
+                .content
+                .as_deref()
+                .map(|content| redact_secrets_before_truncate(content, max_bytes)),
             file_hash: result.file_hash.clone(),
             resolved,
-            query: result.query.clone(),
+            query: result
+                .query
+                .as_deref()
+                .map(|query| sanitize_model_text(query, 300)),
             candidates: serde_json::to_value(&result.candidates)?,
             lines: serde_json::to_value(&result.lines)?,
             summary: GetDocsSectionSummary {

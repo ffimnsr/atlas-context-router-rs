@@ -475,12 +475,16 @@ struct RouteRank {
 
 impl Ord for RouteRank {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Lower hub penalty first, then the strongest weakest-hop provenance,
+        // then the highest weakest confidence. Ascending sort order means the
+        // best route ends up at index 0.
         self.hub_penalty
             .cmp(&other.hub_penalty)
-            .then_with(|| self.weakest_rank.cmp(&other.weakest_rank))
+            .then_with(|| other.weakest_rank.cmp(&self.weakest_rank))
             .then_with(|| {
-                self.weakest_confidence_ordered
-                    .cmp(&other.weakest_confidence_ordered)
+                other
+                    .weakest_confidence_ordered
+                    .cmp(&self.weakest_confidence_ordered)
             })
     }
 }

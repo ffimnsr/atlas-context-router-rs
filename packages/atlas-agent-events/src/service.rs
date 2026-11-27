@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 use atlas_adapters::{
     ArtifactIdentity, derive_content_db_path, derive_session_db_path, generate_source_id,
@@ -120,6 +121,13 @@ pub fn record_agent_event(req: AgentEventRequest) -> Result<AgentEventResult> {
         &req.frontend,
         policy,
         &persisted,
+        &req.payload,
+    );
+
+    link_decision_code_spans(
+        &req.repo_root,
+        &req.graph_db_path,
+        persisted.session_id.as_str(),
         &req.payload,
     );
 
@@ -262,6 +270,101 @@ fn persist_hook_event_with_session(
         source_id: routed.source_id,
         storage_kind: routed.storage_kind,
     })
+}
+
+/// Link decision bodies to graph symbols through code spans.
+///
+/// Best-effort and fail-open: a missing store, session, or decision must never
+/// fail event recording. Resolution follows the Markdown mention rules, so
+/// ambiguous spans produce no link instead of a guess.
+fn link_decision_code_spans(repo: &str, graph_db_path: &str, session_id: &str, payload: &Value) {
+    if !payload_has_decision_body(payload) {
+        return;
+    }
+    let spans = extract_code_spans(payload);
+    if spans.is_empty() {
+        return;
+    }
+    let Ok(store) = atlas_store_sqlite::Store::open(graph_db_path) else {
+        return;
+    };
+    let repo_root = camino::Utf8Path::new(repo);
+    let repo_id = atlas_repo::stable_repo_id(repo_root);
+    let Ok(symbols) = atlas_engine::resolve_mention_texts(&store, &repo_id, &spans) else {
+        return;
+    };
+    if symbols.is_empty() {
+        return;
+    }
+    let session_db = derive_session_db_path(graph_db_path);
+    let Ok(session) = SessionStore::open(&session_db) else {
+        return;
+    };
+    let Ok(Some(decision_id)) = session.latest_decision_id(session_id) else {
+        return;
+    };
+    let _ = session.add_decision_symbol_links(&decision_id, &symbols);
+}
+
+fn payload_has_decision_body(payload: &Value) -> bool {
+    payload.get("summary").and_then(Value::as_str).is_some()
+        || payload.get("decision").is_some()
+        || payload.get("rationale").and_then(Value::as_str).is_some()
+        || payload.get("conclusion").and_then(Value::as_str).is_some()
+}
+
+fn extract_code_spans(payload: &Value) -> Vec<String> {
+    const MAX_SPANS: usize = 32;
+    let mut texts: Vec<String> = Vec::new();
+    collect_decision_text(payload, &mut texts, 0);
+    let mut spans: BTreeSet<String> = BTreeSet::new();
+    for text in texts {
+        for (index, segment) in text.split('`').enumerate() {
+            if index % 2 == 1 {
+                let trimmed = segment.trim();
+                if !trimmed.is_empty() && trimmed.len() <= 200 {
+                    spans.insert(trimmed.to_owned());
+                }
+            }
+        }
+        for token in text.split_whitespace() {
+            let cleaned = token.trim_matches(|ch: char| {
+                !ch.is_alphanumeric() && !matches!(ch, ':' | '/' | '_' | '.')
+            });
+            if cleaned.contains("::") && cleaned.len() <= 200 {
+                spans.insert(cleaned.to_owned());
+            }
+        }
+        if spans.len() >= MAX_SPANS {
+            break;
+        }
+    }
+    spans.into_iter().take(MAX_SPANS).collect()
+}
+
+fn collect_decision_text(value: &Value, out: &mut Vec<String>, depth: usize) {
+    if depth > 4 || out.len() >= 16 {
+        return;
+    }
+    match value {
+        Value::String(text) => out.push(text.clone()),
+        Value::Array(items) => {
+            for item in items {
+                collect_decision_text(item, out, depth + 1);
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                if matches!(
+                    key.as_str(),
+                    "summary" | "rationale" | "conclusion" | "decision" | "details" | "text"
+                ) {
+                    collect_decision_text(item, out, depth + 1);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn route_hook_payload(

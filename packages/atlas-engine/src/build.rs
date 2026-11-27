@@ -68,6 +68,9 @@ pub struct BuildSummary {
     pub call_target_reconcile_failures: usize,
     pub mention_resolved: usize,
     pub mention_ambiguous: usize,
+    pub files_scanned: usize,
+    pub files_represented: usize,
+    pub unclassified_top_extensions: Vec<(String, usize)>,
     pub nodes_inserted: usize,
     pub edges_inserted: usize,
     pub warnings: Vec<String>,
@@ -409,6 +412,8 @@ pub fn build_graph(
         ));
     }
 
+    let coverage = crate::coverage::measure_coverage(repo_root, &registry, &store, &source_repo_id)
+        .unwrap_or_default();
     let summary = BuildSummary {
         scanned,
         skipped_unsupported,
@@ -419,6 +424,9 @@ pub fn build_graph(
         call_target_reconcile_failures,
         mention_resolved,
         mention_ambiguous,
+        files_scanned: coverage.files_scanned,
+        files_represented: coverage.files_represented,
+        unclassified_top_extensions: coverage.unclassified_top_extensions,
         nodes_inserted: total_nodes,
         edges_inserted: total_edges,
         warnings,
@@ -435,9 +443,13 @@ pub fn build_graph(
     if !opts.dry_run
         && !summary.is_degraded()
         && let Some(head) = head_ref(repo_root)
-        && let Err(error) = store.set_last_indexed_ref(repo_root.as_str(), &source_repo_id, &head)
     {
-        tracing::warn!("cannot record indexed ref: {error:#}");
+        if let Err(error) = store.set_last_indexed_ref(repo_root.as_str(), &source_repo_id, &head) {
+            tracing::warn!("cannot record indexed ref: {error:#}");
+        }
+        if let Err(error) = store.set_built_at_commit(repo_root.as_str(), &source_repo_id, &head) {
+            tracing::warn!("cannot record built commit: {error:#}");
+        }
     }
 
     if !opts.dry_run {
@@ -744,6 +756,106 @@ mod tests {
                 .unwrap()
                 .is_some(),
             "full build must register repo root in repos table"
+        );
+    }
+
+    #[test]
+    fn parser_key_drift_reparses_only_affected_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_root = dir.path();
+
+        git(repo_root, &["init", "--quiet"]);
+        std::fs::write(repo_root.join("a.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(repo_root.join("b.go"), "package main\n\nfunc B() {}\n").unwrap();
+        git(repo_root, &["add", "a.rs", "b.go"]);
+        git(repo_root, &["commit", "--quiet", "-m", "init"]);
+
+        let db_path = repo_root.join("worldtree.db");
+        let utf8_root = Utf8Path::from_path(repo_root).unwrap();
+        let first = build_graph(
+            utf8_root,
+            db_path.to_str().unwrap(),
+            &BuildOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(first.parsed, 2, "first build parses every tracked file");
+
+        let source_repo_id = atlas_repo::stable_repo_id(utf8_root);
+        let store = Store::open(db_path.to_str().unwrap()).unwrap();
+        store
+            .set_file_parser_key_for_repo(&source_repo_id, "a.rs", "rust:r0:a0")
+            .unwrap();
+        drop(store);
+
+        // Dry-run keeps the full-build wipe out of the way so hash+parser_key
+        // reuse is observable without changing full-build semantics.
+        let opts = BuildOptions {
+            dry_run: true,
+            ..BuildOptions::default()
+        };
+        let second = build_graph(utf8_root, db_path.to_str().unwrap(), &opts).unwrap();
+        assert_eq!(
+            second.skipped_unchanged, 1,
+            "untouched language must reuse its stored row"
+        );
+        assert_eq!(
+            second.parsed, 1,
+            "only the language whose extractor key drifted must re-extract"
+        );
+    }
+
+    #[test]
+    fn build_backup_failure_aborts_before_graph_write_and_no_backup_proceeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_root = dir.path();
+
+        git(repo_root, &["init", "--quiet"]);
+        std::fs::write(repo_root.join("a.rs"), "pub fn a() {}\n").unwrap();
+        git(repo_root, &["add", "a.rs"]);
+        git(repo_root, &["commit", "--quiet", "-m", "init"]);
+
+        let db_path = repo_root.join("worldtree.db");
+        let utf8_root = Utf8Path::from_path(repo_root).unwrap();
+        build_graph(
+            utf8_root,
+            db_path.to_str().unwrap(),
+            &BuildOptions::default(),
+        )
+        .unwrap();
+
+        let backups = repo_root.join("backups");
+        if backups.is_dir() {
+            std::fs::remove_dir_all(&backups).unwrap();
+        }
+        std::fs::write(&backups, b"not a directory").unwrap();
+
+        let error = build_graph(
+            utf8_root,
+            db_path.to_str().unwrap(),
+            &BuildOptions::default(),
+        )
+        .expect_err("backup failure must abort the build");
+        assert!(
+            format!("{error:#}").to_ascii_lowercase().contains("backup"),
+            "error must name the backup step: {error:#}"
+        );
+        let store = Store::open(db_path.to_str().unwrap()).unwrap();
+        assert!(
+            !store.node_signatures_by_file("a.rs").unwrap().is_empty(),
+            "backup must run before the first graph write"
+        );
+        drop(store);
+
+        std::fs::remove_file(&backups).unwrap();
+        let opts = BuildOptions {
+            backup: crate::backup::BackupPolicy::disabled(),
+            ..BuildOptions::default()
+        };
+        build_graph(utf8_root, db_path.to_str().unwrap(), &opts)
+            .expect("--no-backup must let the build proceed");
+        assert!(
+            !backups.exists(),
+            "disabled backup policy must not create a backup directory"
         );
     }
 

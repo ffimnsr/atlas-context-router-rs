@@ -116,6 +116,25 @@ pub(crate) fn tool_query_graph(
         usage_edges_included = execution.usage_edges_included;
     }
     let elapsed_ms = started_at.elapsed().as_millis() as usize;
+    let query_config =
+        atlas_engine::Config::load(&atlas_engine::paths::atlas_dir(repo_root)).unwrap_or_default();
+    let log_seeds: Vec<String> = results
+        .iter()
+        .take(10)
+        .map(|result| result.node.qualified_name.clone())
+        .collect();
+    atlas_engine::query_log::record(
+        &query_config,
+        &atlas_engine::query_log::QueryLogEntry {
+            ts: atlas_core::format_rfc3339(atlas_core::now_utc()),
+            kind: "query_graph",
+            question: &query.text,
+            seeds: &log_seeds,
+            nodes_returned: results.len(),
+            duration_ms: elapsed_ms as u128,
+            truncated: false,
+        },
+    );
     budgets.record_usage(
         policy.query_candidates_and_seeds.wall_time_ms,
         "query_candidates_and_seeds.max_query_wall_time_ms",

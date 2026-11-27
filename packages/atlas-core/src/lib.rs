@@ -33,7 +33,7 @@ pub use health::{
     graph_health_error_message, graph_health_error_suggestions, is_logical_inconsistency_issue,
     is_schema_mismatch_error, select_graph_health_error_code, user_facing_error_message,
 };
-pub use kinds::{EdgeKind, NodeKind};
+pub use kinds::{EdgeKind, NodeKind, is_structural_node};
 pub use model::{
     AdvancedImpactResult, AmbiguityMeta, ArchitectureReport, BoundaryKind, BoundaryViolation,
     ChangeKind, ChangeRiskResult, ChangeType, ChangedFile, ChangedSymbolSummary, Community,

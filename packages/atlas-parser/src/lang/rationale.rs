@@ -21,6 +21,18 @@ pub fn attach_rationale(file: &mut ParsedFile, source: &[u8]) {
     attach_rationale_from_source(file, source);
 }
 
+/// Dispatch to the per-language rationale module, falling back to the shared
+/// scanner for languages without a dedicated module.
+pub(crate) fn attach_for_language(file: &mut ParsedFile, source: &[u8]) {
+    match file.language.as_deref() {
+        Some("rust") => super::rust::rationale::attach(file, source),
+        Some("python") => super::python::rationale::attach(file, source),
+        Some("javascript" | "typescript") => super::javascript::rationale::attach(file, source),
+        Some("go") => super::go::rationale::attach(file, source),
+        _ => attach_rationale(file, source),
+    }
+}
+
 fn attach_rationale_from_source(file: &mut ParsedFile, source: &[u8]) {
     if is_generated(source) {
         return;
@@ -246,6 +258,23 @@ mod tests {
             nodes,
             edges: Vec::new(),
         }
+    }
+
+    #[test]
+    fn language_dispatch_reaches_per_language_modules() {
+        let rust_source = b"// WHY: rust adapter\nfn load() {}\n";
+        let mut rust_file = parsed(vec![node(NodeKind::Function, "src/lib.rs::fn::load", 2, 2)]);
+        attach_for_language(&mut rust_file, rust_source);
+        assert_eq!(rust_file.nodes[0].extra_json["rationale"][0]["kind"], "why");
+
+        let python_source = b"def load():\n    \"\"\"Python adapter docstring.\"\"\"\n    pass\n";
+        let mut python_file = parsed(vec![node(NodeKind::Function, "src/lib.py::fn::load", 1, 3)]);
+        python_file.language = Some("python".to_owned());
+        attach_for_language(&mut python_file, python_source);
+        assert_eq!(
+            python_file.nodes[0].extra_json["rationale"][0]["kind"],
+            "doc"
+        );
     }
 
     #[test]

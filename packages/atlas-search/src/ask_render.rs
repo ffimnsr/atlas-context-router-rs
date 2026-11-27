@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use atlas_core::{Edge, Node, provenance_label};
+use atlas_core::{Edge, Node, provenance_label, sanitize_model_text};
 
 use crate::ask::{AskOptions, AskResult, AskSeed};
 
@@ -22,7 +22,10 @@ pub fn render_ask(
 ) -> String {
     let char_budget = options.token_budget.max(200).saturating_mul(4);
     let mut out = String::new();
-    out.push_str(&format!("Question: {}\n", options.question.trim()));
+    out.push_str(&format!(
+        "Question: {}\n",
+        sanitize_model_text(options.question.trim(), 500)
+    ));
     out.push_str(&format!(
         "Traversal: {} depth={} edge_kinds={}\n",
         options.mode.as_str(),
@@ -38,7 +41,13 @@ pub fn render_ask(
         "Seeds: {}\n",
         seeds
             .iter()
-            .map(|seed| format!("{} ({:.1})", seed.name, seed.score))
+            .map(|seed| {
+                format!(
+                    "{} ({:.1})",
+                    sanitize_model_text(&seed.name, 200),
+                    seed.score
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ")
     ));
@@ -77,11 +86,11 @@ pub fn render_ask(
     for edge in edges {
         let line = format!(
             "{} -[{}:{}:{:.2}]-> {}\n",
-            edge.source_qn,
+            sanitize_model_text(&edge.source_qn, 300),
             edge.kind.as_str(),
             provenance_label(edge.confidence, edge.confidence_tier.as_deref()).as_str(),
             edge.confidence,
-            edge.target_qn
+            sanitize_model_text(&edge.target_qn, 300)
         );
         if out.len() + line.len() > char_budget {
             text_truncated = true;
@@ -101,12 +110,20 @@ fn node_line(node: &Node, score: Option<f64>) -> String {
     let score = score
         .map(|score| format!(" score={score:.1}"))
         .unwrap_or_default();
+    let synopsis = node
+        .extra_json
+        .get("synopsis")
+        .and_then(|value| value.get("text"))
+        .and_then(|value| value.as_str())
+        .filter(|_| node.kind == atlas_core::NodeKind::File)
+        .map(|text| format!(" — {}", sanitize_model_text(text, 300)))
+        .unwrap_or_default();
     format!(
-        "{seed_marker}{} {} [{}] {}:{}{score}\n",
+        "{seed_marker}{} {} [{}] {}:{}{score}{synopsis}\n",
         node.kind.as_str(),
-        node.name,
-        node.qualified_name,
-        node.file_path,
+        sanitize_model_text(&node.name, 200),
+        sanitize_model_text(&node.qualified_name, 300),
+        sanitize_model_text(&node.file_path, 300),
         node.line_start
     )
 }

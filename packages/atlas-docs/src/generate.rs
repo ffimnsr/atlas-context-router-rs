@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use atlas_core::{Edge, EdgeKind, FileRecord, Node, NodeKind};
+use atlas_core::{Edge, EdgeKind, FileRecord, Node, NodeKind, sanitize_model_text};
 use atlas_reasoning::{ComponentLabelMatch, InferredModule};
 
 use crate::model::DocsView;
@@ -18,14 +18,25 @@ const MAX_INLINE_LIST: usize = 20;
 const MAX_TOP_DEPENDENCIES: usize = 20;
 
 /// Render the five Markdown documents, keyed by file name.
+///
+/// Every generated document passes through the shared model-facing text
+/// sanitizer so repository-controlled labels cannot inject control characters
+/// into a downstream model prompt.
 pub fn generate_docs(view: &DocsView<'_>) -> BTreeMap<String, String> {
     BTreeMap::from([
-        ("index.md".to_owned(), render_index(view)),
-        ("files.md".to_owned(), render_files(view)),
-        ("symbols.md".to_owned(), render_symbols(view)),
-        ("modules.md".to_owned(), render_modules(view)),
-        ("components.md".to_owned(), render_components(view)),
+        ("index.md".to_owned(), sanitize_doc(render_index(view))),
+        ("files.md".to_owned(), sanitize_doc(render_files(view))),
+        ("symbols.md".to_owned(), sanitize_doc(render_symbols(view))),
+        ("modules.md".to_owned(), sanitize_doc(render_modules(view))),
+        (
+            "components.md".to_owned(),
+            sanitize_doc(render_components(view)),
+        ),
     ])
+}
+
+fn sanitize_doc(document: String) -> String {
+    sanitize_model_text(&document, 8 * 1024 * 1024)
 }
 
 fn data<'a>(view: &DocsView<'a>) -> &'a crate::model::DocsData {

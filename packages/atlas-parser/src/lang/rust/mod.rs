@@ -6,6 +6,7 @@ use crate::traits::{LangParser, ParseContext};
 mod calls;
 mod emitter;
 mod facts;
+pub(crate) mod rationale;
 mod references;
 
 /// Bump when Rust extraction rules change; reason: initial revision.

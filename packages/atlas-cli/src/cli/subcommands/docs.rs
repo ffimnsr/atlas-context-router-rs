@@ -7,6 +7,8 @@ pub enum DocsFormat {
     Mermaid,
     /// Graphviz DOT source.
     Dot,
+    /// Self-contained interactive HTML page.
+    Html,
 }
 
 impl From<DocsFormat> for atlas_docs::DocsExportFormat {
@@ -14,6 +16,7 @@ impl From<DocsFormat> for atlas_docs::DocsExportFormat {
         match value {
             DocsFormat::Mermaid => Self::Mermaid,
             DocsFormat::Dot => Self::Dot,
+            DocsFormat::Html => Self::Html,
         }
     }
 }
@@ -63,7 +66,33 @@ pub enum DocsCommand {
         include_diagrams: bool,
     },
 
-    /// Export a dependency diagram (Mermaid or Graphviz DOT) to stdout or a file.
+    /// Write the architecture report to `.atlas/docs/ARCHITECTURE_REPORT.md`.
+    Report {
+        /// Output directory (default: `.atlas/docs`).
+        #[arg(long)]
+        output: Option<String>,
+
+        /// Override the generated timestamp (RFC 3339) for reproducible output.
+        #[arg(long)]
+        timestamp: Option<String>,
+
+        /// Exclude nodes above this degree percentile from the god-node list.
+        #[arg(long)]
+        exclude_hubs_percentile: Option<f64>,
+    },
+
+    /// Write one Markdown page per community plus `index.md`.
+    Wiki {
+        /// Output directory (default: `.atlas/docs`).
+        #[arg(long)]
+        output: Option<String>,
+
+        /// Override the generated timestamp (RFC 3339) for reproducible output.
+        #[arg(long)]
+        timestamp: Option<String>,
+    },
+
+    /// Export a dependency diagram (Mermaid, Graphviz DOT, or HTML) to stdout or a file.
     Export {
         /// Diagram format.
         #[arg(long, value_enum, default_value_t = DocsFormat::Mermaid)]

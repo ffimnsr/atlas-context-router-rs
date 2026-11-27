@@ -6,12 +6,14 @@ mod build_budget;
 mod call_resolution;
 pub mod communities;
 pub mod config;
+pub mod coverage;
 mod doc_mentions;
 mod embedding;
 pub mod lang_policy;
 mod owner_graph;
 pub mod parser_fingerprint;
 pub mod paths;
+pub mod query_log;
 
 mod build;
 pub mod doctor;
@@ -35,7 +37,7 @@ pub use config::{
     BuildRunBudget, Config, ConfigTemplateProfile, EmbeddingBackendConfig, HooksConfig,
     MaintenanceConfig, SearchGuardMode,
 };
-pub use doc_mentions::{MentionPassSummary, refresh_doc_mentions};
+pub use doc_mentions::{MentionPassSummary, refresh_doc_mentions, resolve_mention_texts};
 pub use doctor::{
     DoctorCheck, DoctorCheckDetails, SHARED_DOCTOR_CHECKS, SchemaProbe, canonical_check_names,
     connection_mode_check, path_canonicality_check, probe_content_schema, probe_graph_schema,

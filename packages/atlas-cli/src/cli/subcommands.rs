@@ -19,7 +19,7 @@ pub use self::analyze::AnalyzeCommand;
 pub use self::analyze::RefactorCommand;
 pub use self::core::ConfigCommand;
 pub use self::core::RepoCommand;
-pub use self::docs::DocsCommand;
+pub use self::docs::{DocsCommand, DocsFormat};
 pub use self::feedback::CommunitiesCommand;
 pub use self::feedback::FeedbackCommand;
 pub use self::feedback::FlowsCommand;

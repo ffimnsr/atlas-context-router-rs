@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use atlas_core::{Edge, EdgeKind, FileRecord, GraphStats, Node, NodeKind};
+use atlas_core::{Edge, EdgeKind, FileRecord, GraphStats, Node};
 use atlas_reasoning::{
     ComponentLabelAssignment, ComponentLabelMatch, DuplicateGroup, InferredModule,
 };
@@ -282,10 +282,11 @@ impl<'a> DocsView<'a> {
         self.data
     }
 
-    /// Nodes whose kind is not `File` (symbols), in stored sorted order.
+    /// Nodes whose kind is not structural (`File`, `Package`, `Import`), in
+    /// stored sorted order.
     pub fn symbol_nodes(&self) -> impl Iterator<Item = &'a Node> {
         self.data.nodes.iter().filter(|node| {
-            !DocsData::is_synthetic_path(&node.file_path) && !matches!(node.kind, NodeKind::File)
+            !DocsData::is_synthetic_path(&node.file_path) && !atlas_core::is_structural_node(node)
         })
     }
 
@@ -485,6 +486,7 @@ fn strip_comment_markers(line: &str) -> String {
 mod tests {
     use super::*;
     use atlas_core::NodeId;
+    use atlas_core::NodeKind;
 
     #[test]
     fn path_under_root_matches_segment_boundaries() {
@@ -528,6 +530,7 @@ mod tests {
             nodes: vec![
                 node(2, "b", "b", "src/b.rs", NodeKind::Function),
                 node(1, "a", "a", "src/a.rs", NodeKind::Function),
+                node(3, "use", "use", "src/a.rs", NodeKind::Import),
                 node(
                     0,
                     "registry",
@@ -545,7 +548,11 @@ mod tests {
         let view = DocsView::new(&data);
         let symbols: Vec<&str> = view.symbol_nodes().map(|n| n.name.as_str()).collect();
         assert_eq!(symbols, vec!["b", "a"]);
-        assert_eq!(view.nodes_in_file("src/a.rs").len(), 1);
+        assert_eq!(
+            view.nodes_in_file("src/a.rs").len(),
+            2,
+            "raw file index keeps scaffolding, symbol listing filters it"
+        );
         assert_eq!(view.outbound_edges("a").len(), 1);
         assert!(view.inbound_edges("a").is_empty());
         assert_eq!(view.inbound_edges("b").len(), 1);

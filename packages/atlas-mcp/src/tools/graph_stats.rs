@@ -36,6 +36,7 @@ pub(super) fn tool_list_graph_stats(
         "node_count": stats.node_count,
         "edge_count": stats.edge_count,
         "confidence_mix": confidence_mix,
+        "built_at_commit": store.latest_built_at_commit().ok().flatten(),
         "nodes_by_kind": stats.nodes_by_kind,
         // `languages` maps language name to its node count so consumers can
         // assert `languages.rust.nodes`; `language_node_counts` is the flat

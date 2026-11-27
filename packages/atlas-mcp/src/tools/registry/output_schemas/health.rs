@@ -47,6 +47,7 @@ pub(crate) fn list_graph_stats_output_schema() -> Value {
                 },
                 "required": ["extracted", "inferred", "ambiguous", "by_tier"]
             },
+            "built_at_commit": { "type": ["string", "null"] },
             "nodes_by_kind": {
                 "type": "array",
                 "items": {
@@ -87,6 +88,7 @@ pub(crate) fn list_graph_stats_output_schema() -> Value {
             "node_count",
             "edge_count",
             "confidence_mix",
+            "built_at_commit",
             "nodes_by_kind",
             "languages",
             "language_node_counts",
@@ -329,6 +331,19 @@ pub(crate) fn graph_build_output_schema() -> Value {
             "files_renamed": { "type": "integer" },
             "files_skipped_unsupported": { "type": "integer" },
             "files_skipped_unchanged": { "type": "integer" },
+            "files_represented": { "type": "integer" },
+            "unclassified_top_extensions": {
+                "type": "array",
+                "items": {
+                    "type": "array",
+                    "prefixItems": [
+                        { "type": "string" },
+                        { "type": "integer" }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                }
+            },
             "parse_error_count": { "type": "integer" },
             "chunk_upsert_failure_count": { "type": "integer" },
             "call_target_reconcile_failure_count": { "type": "integer" },
@@ -370,6 +385,8 @@ pub(crate) fn graph_build_output_schema() -> Value {
             "status",
             "files_scanned",
             "files_changed",
+            "files_represented",
+            "unclassified_top_extensions",
             "nodes_written",
             "edges_written",
             "duration_ms",

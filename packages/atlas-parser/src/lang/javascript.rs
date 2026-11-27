@@ -60,6 +60,7 @@ struct JsTsSyntaxFacts {
 
 mod helpers;
 mod parser;
+pub(crate) mod rationale;
 mod visit;
 
 #[cfg(test)]

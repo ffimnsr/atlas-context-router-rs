@@ -31,18 +31,11 @@ pub fn run_watch(cli: &Cli) -> Result<()> {
     )
     .context("cannot start watch runner")?
     .with_external_parsers(engine_config.parsers.external.clone())
-    .with_backup_policy(if engine_config.maintenance.backup_watch_batches {
-        atlas_engine::BackupPolicy {
-            enabled: engine_config.maintenance.backup_before_write,
-            keep: engine_config.maintenance.backup_keep.clamp(1, 2),
-        }
-    } else {
-        atlas_engine::BackupPolicy::disabled()
-    });
+    .with_backup_policy(batch_backup_policy(&engine_config));
 
     // One backup at watch start, after the watcher is subscribed so a file
     // edit that lands during the snapshot is still observed.
-    if engine_config.maintenance.backup_before_write {
+    if start_backup_enabled(&engine_config) {
         let store = atlas_store_sqlite::Store::open(&db_path)
             .context("cannot open database for watch backup")?;
         atlas_engine::pre_write_backup(
@@ -117,4 +110,43 @@ pub fn run_watch(cli: &Cli) -> Result<()> {
             );
         }
     })
+}
+
+/// Batch backups stay off unless `backup_watch_batches` is explicitly enabled;
+/// watch takes one start-of-session backup regardless.
+fn batch_backup_policy(config: &atlas_engine::config::Config) -> atlas_engine::BackupPolicy {
+    if config.maintenance.backup_watch_batches {
+        atlas_engine::BackupPolicy {
+            enabled: config.maintenance.backup_before_write,
+            keep: config.maintenance.backup_keep.clamp(1, 2),
+        }
+    } else {
+        atlas_engine::BackupPolicy::disabled()
+    }
+}
+
+fn start_backup_enabled(config: &atlas_engine::config::Config) -> bool {
+    config.maintenance.backup_before_write
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_takes_one_start_backup_and_skips_batches_by_default() {
+        let mut config = atlas_engine::config::Config::default();
+        assert!(start_backup_enabled(&config));
+        assert!(
+            !batch_backup_policy(&config).enabled,
+            "per-batch backups must stay off by default"
+        );
+
+        config.maintenance.backup_watch_batches = true;
+        assert!(batch_backup_policy(&config).enabled);
+
+        config.maintenance.backup_before_write = false;
+        assert!(!start_backup_enabled(&config));
+        assert!(!batch_backup_policy(&config).enabled);
+    }
 }

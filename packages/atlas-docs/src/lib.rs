@@ -13,9 +13,15 @@
 pub mod context;
 pub mod export;
 pub mod generate;
+pub mod html;
 pub mod model;
+pub mod report;
+pub mod wiki;
 
 pub use context::{load_docs_context, load_docs_context_with_timestamp};
 pub use export::{DocsExportFormat, DocsExportScope, ExportRequest, ExportResult, export_diagram};
 pub use generate::generate_docs;
+pub use html::render_html;
 pub use model::{DocsData, DocsView};
+pub use report::{CommunityInput, CoverageInput, generate_architecture_report};
+pub use wiki::generate_wiki;

@@ -1,5 +1,5 @@
--- schema_version: 23
-PRAGMA user_version = 23;
+-- schema_version: 26
+PRAGMA user_version = 26;
 
 -- table: atlas_provenance
 CREATE TABLE atlas_provenance ( singleton_key INTEGER PRIMARY KEY CHECK(singleton_key = 1), db_kind TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, last_opened_by TEXT NOT NULL, last_opened_at TEXT NOT NULL );
@@ -12,6 +12,9 @@ CREATE TABLE communities ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, al
 
 -- table: community_nodes
 CREATE TABLE community_nodes ( community_id INTEGER NOT NULL, node_qualified_name TEXT NOT NULL, PRIMARY KEY (community_id, node_qualified_name), FOREIGN KEY(community_id) REFERENCES communities(id) ON DELETE CASCADE );
+
+-- table: community_partitions
+CREATE TABLE community_partitions ( topology_hash TEXT PRIMARY KEY, membership_json TEXT NOT NULL, created_at TEXT NOT NULL );
 
 -- table: edge_history
 CREATE TABLE edge_history ( repo_id INTEGER NOT NULL REFERENCES repos (repo_id) ON DELETE CASCADE, source_qn TEXT NOT NULL, target_qn TEXT NOT NULL, kind TEXT NOT NULL, file_path TEXT NOT NULL, metadata_hash TEXT, first_snapshot_id INTEGER NOT NULL REFERENCES graph_snapshots (snapshot_id) ON DELETE CASCADE, last_snapshot_id INTEGER NOT NULL REFERENCES graph_snapshots (snapshot_id) ON DELETE CASCADE, first_commit_sha TEXT NOT NULL, last_commit_sha TEXT NOT NULL, introduction_commit_sha TEXT NOT NULL, removal_commit_sha TEXT, confidence REAL NOT NULL DEFAULT 1.0, evidence_json TEXT, PRIMARY KEY (repo_id, source_qn, target_qn, kind, file_path) );
@@ -29,7 +32,7 @@ CREATE TABLE "flow_memberships" ( flow_id INTEGER NOT NULL, node_qualified_name 
 CREATE TABLE flows ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT, description TEXT, extra_json TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP );
 
 -- table: graph_build_state
-CREATE TABLE graph_build_state ( repo_root TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'built', files_discovered INTEGER NOT NULL DEFAULT 0, files_processed INTEGER NOT NULL DEFAULT 0, files_failed INTEGER NOT NULL DEFAULT 0, nodes_written INTEGER NOT NULL DEFAULT 0, edges_written INTEGER NOT NULL DEFAULT 0, last_built_at TEXT, last_error TEXT, updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')), files_accepted INTEGER NOT NULL DEFAULT 0, files_skipped_by_byte_budget INTEGER NOT NULL DEFAULT 0, bytes_accepted INTEGER NOT NULL DEFAULT 0, bytes_skipped INTEGER NOT NULL DEFAULT 0, budget_stop_reason TEXT, source_repo_id TEXT NOT NULL, recovery_mode TEXT, quarantine_path TEXT, last_indexed_ref TEXT );
+CREATE TABLE graph_build_state ( repo_root TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'built', files_discovered INTEGER NOT NULL DEFAULT 0, files_processed INTEGER NOT NULL DEFAULT 0, files_failed INTEGER NOT NULL DEFAULT 0, nodes_written INTEGER NOT NULL DEFAULT 0, edges_written INTEGER NOT NULL DEFAULT 0, last_built_at TEXT, last_error TEXT, updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')), files_accepted INTEGER NOT NULL DEFAULT 0, files_skipped_by_byte_budget INTEGER NOT NULL DEFAULT 0, bytes_accepted INTEGER NOT NULL DEFAULT 0, bytes_skipped INTEGER NOT NULL DEFAULT 0, budget_stop_reason TEXT, source_repo_id TEXT NOT NULL, recovery_mode TEXT, quarantine_path TEXT, last_indexed_ref TEXT , built_at_commit TEXT);
 
 -- table: graph_snapshots
 CREATE TABLE graph_snapshots ( snapshot_id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL REFERENCES repos (repo_id), commit_sha TEXT NOT NULL, root_tree_hash TEXT, node_count INTEGER NOT NULL DEFAULT 0, edge_count INTEGER NOT NULL DEFAULT 0, file_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, completeness REAL NOT NULL DEFAULT 1.0, parse_error_count INTEGER NOT NULL DEFAULT 0, UNIQUE (repo_id, commit_sha) );
@@ -47,10 +50,10 @@ CREATE TABLE metadata ( key TEXT PRIMARY KEY, value TEXT NOT NULL );
 CREATE TABLE node_history ( repo_id INTEGER NOT NULL REFERENCES repos (repo_id) ON DELETE CASCADE, qualified_name TEXT NOT NULL, file_path TEXT NOT NULL, kind TEXT NOT NULL, signature_hash TEXT, first_snapshot_id INTEGER NOT NULL REFERENCES graph_snapshots (snapshot_id) ON DELETE CASCADE, last_snapshot_id INTEGER NOT NULL REFERENCES graph_snapshots (snapshot_id) ON DELETE CASCADE, first_commit_sha TEXT NOT NULL, last_commit_sha TEXT NOT NULL, introduction_commit_sha TEXT NOT NULL, removal_commit_sha TEXT, confidence REAL NOT NULL DEFAULT 1.0, evidence_json TEXT, PRIMARY KEY (repo_id, qualified_name, file_path, kind) );
 
 -- table: nodes
-CREATE TABLE nodes ( id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified_name TEXT NOT NULL, file_path TEXT NOT NULL, line_start INTEGER, line_end INTEGER, language TEXT, parent_name TEXT, params TEXT, return_type TEXT, modifiers TEXT, is_test INTEGER NOT NULL DEFAULT 0, file_hash TEXT, extra_json TEXT, source_repo_id TEXT NOT NULL, UNIQUE (source_repo_id, qualified_name) );
+CREATE TABLE nodes ( id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified_name TEXT NOT NULL, file_path TEXT NOT NULL, line_start INTEGER, line_end INTEGER, language TEXT, parent_name TEXT, params TEXT, return_type TEXT, modifiers TEXT, is_test INTEGER NOT NULL DEFAULT 0, file_hash TEXT, extra_json TEXT, source_repo_id TEXT NOT NULL, rationale TEXT, UNIQUE (source_repo_id, qualified_name) );
 
 -- table: nodes_fts
-CREATE VIRTUAL TABLE nodes_fts USING fts5( qualified_name, name, kind, file_path, language, params, return_type, modifiers, content='nodes', content_rowid='id' );
+CREATE VIRTUAL TABLE nodes_fts USING fts5( qualified_name, name, kind, file_path, language, params, return_type, modifiers, rationale, content='nodes', content_rowid='id' );
 
 -- table: nodes_fts_config
 CREATE TABLE 'nodes_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID;

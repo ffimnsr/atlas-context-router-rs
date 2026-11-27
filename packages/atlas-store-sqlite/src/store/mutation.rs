@@ -75,6 +75,20 @@ fn single_source_repo_id_for_value(
     }
 }
 
+/// Join captured rationale text for the node FTS document.
+///
+/// Rationale stays stored in `extra_json`; the flat column exists only so the
+/// external-content FTS index can match rationale-only terms.
+fn node_rationale_text(node: &Node) -> Option<String> {
+    let entries = node.extra_json.get("rationale")?.as_array()?;
+    let text = entries
+        .iter()
+        .filter_map(|entry| entry.get("text").and_then(|value| value.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn do_replace_file_graph(
     conn: &Connection,
@@ -110,8 +124,8 @@ fn do_replace_file_graph(
         conn.execute(
             "INSERT INTO nodes_fts(nodes_fts, rowid,
                      qualified_name, name, kind, file_path, language,
-                     params, return_type, modifiers)
-             VALUES('delete', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     params, return_type, modifiers, rationale)
+             VALUES('delete', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 n.id.0,
                 n.qualified_name,
@@ -122,6 +136,7 @@ fn do_replace_file_graph(
                 n.params,
                 n.return_type,
                 n.modifiers,
+                node_rationale_text(n),
             ],
         )
         .map_err(db_err)?;
@@ -207,8 +222,8 @@ fn do_replace_file_graph(
             "INSERT OR REPLACE INTO nodes
                  (kind, name, qualified_name, file_path, line_start, line_end,
                   language, parent_name, params, return_type, modifiers,
-                  is_test, file_hash, extra_json, source_repo_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                  is_test, file_hash, extra_json, source_repo_id, rationale)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![
                 n.kind.as_str(),
                 n.name,
@@ -225,6 +240,7 @@ fn do_replace_file_graph(
                 n.file_hash,
                 extra,
                 source_repo_id,
+                node_rationale_text(n),
             ],
         )
         .map_err(db_err)?;
@@ -233,8 +249,8 @@ fn do_replace_file_graph(
         conn.execute(
             "INSERT INTO nodes_fts (rowid,
                      qualified_name, name, kind, file_path, language,
-                     params, return_type, modifiers)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                     params, return_type, modifiers, rationale)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![
                 rowid,
                 n.qualified_name,
@@ -245,6 +261,7 @@ fn do_replace_file_graph(
                 n.params,
                 n.return_type,
                 n.modifiers,
+                node_rationale_text(n),
             ],
         )
         .map_err(db_err)?;
@@ -459,6 +476,24 @@ impl Store {
         Ok(map)
     }
 
+    /// Persist replacement `extra_json` for one node.
+    pub fn set_node_extra_json_for_repo(
+        &self,
+        source_repo_id: &str,
+        qualified_name: &str,
+        extra_json: &serde_json::Value,
+    ) -> Result<()> {
+        let encoded = serde_json::to_string(extra_json).map_err(AtlasError::Serde)?;
+        self.conn
+            .execute(
+                "UPDATE nodes SET extra_json = ?1
+                 WHERE source_repo_id = ?2 AND qualified_name = ?3",
+                params![encoded, source_repo_id, qualified_name],
+            )
+            .map_err(|e| AtlasError::Db(e.to_string()))?;
+        Ok(())
+    }
+
     /// Atomically remove every node, edge and FTS row for `path`.
     pub fn delete_file_graph(&mut self, path: &str) -> Result<()> {
         let path = canonicalize_repo_path(path)?;
@@ -499,8 +534,8 @@ impl Store {
                     .execute(
                         "INSERT INTO nodes_fts(nodes_fts, rowid,
                                  qualified_name, name, kind, file_path, language,
-                                 params, return_type, modifiers)
-                         VALUES('delete', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                 params, return_type, modifiers, rationale)
+                         VALUES('delete', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                         params![
                             n.id.0,
                             n.qualified_name,
@@ -511,6 +546,7 @@ impl Store {
                             n.params,
                             n.return_type,
                             n.modifiers,
+                            node_rationale_text(n),
                         ],
                     )
                     .map_err(db_err)?;
@@ -866,8 +902,8 @@ impl Store {
                 .execute(
                     "INSERT INTO nodes_fts(nodes_fts, rowid,
                              qualified_name, name, kind, file_path, language,
-                             params, return_type, modifiers)
-                     VALUES('delete', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                             params, return_type, modifiers, rationale)
+                     VALUES('delete', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         n.id.0,
                         n.qualified_name,
@@ -878,6 +914,7 @@ impl Store {
                         n.params,
                         n.return_type,
                         n.modifiers,
+                        node_rationale_text(n),
                     ],
                 )
                 .map_err(db_err)?;
@@ -926,8 +963,8 @@ impl Store {
                 .execute(
                     "INSERT INTO nodes_fts (rowid,
                              qualified_name, name, kind, file_path, language,
-                             params, return_type, modifiers)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                             params, return_type, modifiers, rationale)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                     params![
                         n.id.0,
                         n.qualified_name,
@@ -938,6 +975,7 @@ impl Store {
                         n.params,
                         n.return_type,
                         n.modifiers,
+                        node_rationale_text(n),
                     ],
                 )
                 .map_err(db_err)?;

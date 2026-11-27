@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use rusqlite::{Connection, ToSql, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -137,21 +137,116 @@ pub(super) fn search_decisions(
             &tokens,
             fts_limit,
         ) {
-            Ok(hits) if !hits.is_empty() => return Ok(finalize_fts_hits(hits, limit)),
+            Ok(hits) if !hits.is_empty() => {
+                let mut hits = finalize_fts_hits(hits, limit);
+                attach_linked_symbols(conn, &mut hits)?;
+                return Ok(hits);
+            }
             Ok(_) => {}
             Err(error) if is_fts_fallback_error(&error) => {}
             Err(error) => return Err(error),
         }
     }
 
-    search_decisions_prefilter(
+    let mut hits = search_decisions_prefilter(
         conn,
         repo_root,
         session_id,
         &normalized_query,
         &tokens,
         limit,
+    )?;
+    attach_linked_symbols(conn, &mut hits)?;
+    Ok(hits)
+}
+
+fn attach_linked_symbols(conn: &Connection, hits: &mut [DecisionSearchHit]) -> Result<()> {
+    for hit in hits {
+        let mut stmt = conn
+            .prepare(
+                "SELECT qualified_name FROM decision_symbol_links
+                 WHERE decision_id = ?1
+                 ORDER BY qualified_name",
+            )
+            .map_err(|e| AtlasError::Db(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![hit.decision.decision_id], |row| row.get(0))
+            .map_err(|e| AtlasError::Db(e.to_string()))?;
+        hit.linked_symbols = rows.filter_map(|row| row.ok()).collect::<Vec<String>>();
+    }
+    Ok(())
+}
+
+pub(super) fn latest_decision_id(conn: &Connection, session_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT decision_id FROM decision_memory
+         WHERE session_id = ?1
+         ORDER BY updated_at DESC, created_at DESC, rowid DESC
+         LIMIT 1",
+        params![session_id],
+        |row| row.get(0),
     )
+    .optional()
+    .map_err(|e| AtlasError::Db(e.to_string()))
+}
+
+pub(super) fn replace_decision_symbol_links(
+    conn: &Connection,
+    decision_id: &str,
+    symbols: &[String],
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM decision_symbol_links WHERE decision_id = ?1",
+        params![decision_id],
+    )
+    .map_err(|e| AtlasError::Db(e.to_string()))?;
+    add_decision_symbol_links(conn, decision_id, symbols)
+}
+
+pub(super) fn add_decision_symbol_links(
+    conn: &Connection,
+    decision_id: &str,
+    symbols: &[String],
+) -> Result<()> {
+    for symbol in symbols {
+        conn.execute(
+            "INSERT OR IGNORE INTO decision_symbol_links (decision_id, qualified_name)
+             VALUES (?1, ?2)",
+            params![decision_id, symbol],
+        )
+        .map_err(|e| AtlasError::Db(e.to_string()))?;
+    }
+    Ok(())
+}
+
+pub(super) fn decisions_for_symbol(
+    conn: &Connection,
+    repo_root: &str,
+    qualified_name: &str,
+    limit: usize,
+) -> Result<Vec<DecisionRecord>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT d.decision_id, d.session_id, d.repo_root, d.summary, d.rationale,
+                    d.conclusion, d.query_text, d.source_ids_json, d.evidence_json,
+                    d.related_files_json, d.related_symbols_json, d.created_at, d.updated_at
+             FROM decision_memory d
+             JOIN decision_symbol_links l ON l.decision_id = d.decision_id
+             WHERE d.repo_root = ?1 AND l.qualified_name = ?2
+             ORDER BY d.updated_at DESC, d.created_at DESC
+             LIMIT ?3",
+        )
+        .map_err(|e| AtlasError::Db(e.to_string()))?;
+    let rows = stmt
+        .query_map(
+            params![repo_root, qualified_name, limit as i64],
+            row_to_decision,
+        )
+        .map_err(|e| AtlasError::Db(e.to_string()))?;
+    Ok(rows.filter_map(|row| row.ok()).collect())
 }
 
 fn search_decisions_fts(
@@ -291,6 +386,7 @@ fn search_decisions_prefilter(
             decision,
             relevance_score: score,
             matched_terms,
+            linked_symbols: Vec::new(),
         });
     }
 
@@ -450,6 +546,7 @@ fn finalize_fts_hits(mut hits: Vec<FtsDecisionHit>, limit: usize) -> Vec<Decisio
             decision: hit.decision,
             relevance_score: hit.rust_score.max(1.0),
             matched_terms: hit.matched_terms,
+            linked_symbols: Vec::new(),
         })
         .collect()
 }

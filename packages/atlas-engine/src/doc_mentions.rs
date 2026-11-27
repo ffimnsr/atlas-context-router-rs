@@ -63,7 +63,7 @@ pub fn refresh_doc_mentions(
                 .get("line")
                 .and_then(|value| value.as_u64())
                 .map(|value| value.min(u32::MAX as u64) as u32);
-            match index.resolve(text, &section_text) {
+            match index.resolve(text, &section_text, &doc.file_path) {
                 Resolution::Resolved { node_index, tier } => {
                     let node = &index.nodes[node_index];
                     if !targets.insert(node.qualified_name.clone()) {
@@ -94,6 +94,27 @@ pub fn refresh_doc_mentions(
     }
 
     Ok(summary)
+}
+
+/// Resolve free-standing code spans against the mention index.
+///
+/// Uses the same path-qualified, dotted-qualifier, and unique-bare-label rules
+/// as the Markdown pass. Ambiguous or unresolved spans are dropped, never
+/// guessed. Section-scoped prose evidence is unavailable here, so prose-like
+/// bare labels stay unresolved.
+pub fn resolve_mention_texts(
+    store: &Store,
+    source_repo_id: &str,
+    texts: &[String],
+) -> Result<Vec<String>> {
+    let index = MentionIndex::load(store, source_repo_id)?;
+    let mut resolved = BTreeSet::new();
+    for text in texts {
+        if let Resolution::Resolved { node_index, .. } = index.resolve(text, "", "") {
+            resolved.insert(index.nodes[node_index].qualified_name.clone());
+        }
+    }
+    Ok(resolved.into_iter().collect())
 }
 
 fn read_doc_lines(repo_root: &Utf8Path, rel_path: &str) -> Option<Vec<String>> {
@@ -184,7 +205,7 @@ impl MentionIndex {
         })
     }
 
-    fn resolve(&self, text: &str, section_text: &str) -> Resolution {
+    fn resolve(&self, text: &str, section_text: &str, doc_file_path: &str) -> Resolution {
         let text = text.trim();
         let text = text.strip_suffix("()").unwrap_or(text).trim();
         if text.is_empty() {
@@ -192,7 +213,7 @@ impl MentionIndex {
         }
 
         if let Some((file_path, qualifiers)) = split_path_qualifier(text) {
-            let Some(file) = resolve_cited_file(&file_path, &self.files) else {
+            let Some(file) = resolve_cited_file(&file_path, &self.files, doc_file_path) else {
                 return Resolution::Unresolved;
             };
             let Some(nodes) = self.by_file.get(&file) else {
@@ -395,15 +416,14 @@ fn looks_like_path(segment: &str) -> bool {
             .any(|suffix| segment.ends_with(suffix))
 }
 
-fn resolve_cited_file(candidate: &str, files: &BTreeSet<String>) -> Option<String> {
-    let mut candidate = candidate.replace('\\', "/");
-    while let Some(stripped) = candidate.strip_prefix("./") {
-        candidate = stripped.to_owned();
-    }
-    if candidate.starts_with("../") {
-        // Relative citations are confined to the document directory upstream;
-        // without that context a parent-traversal cite never binds.
-        return None;
+fn resolve_cited_file(
+    candidate: &str,
+    files: &BTreeSet<String>,
+    doc_file_path: &str,
+) -> Option<String> {
+    let candidate = candidate.replace('\\', "/");
+    if candidate.starts_with("./") || candidate.starts_with("../") {
+        return resolve_relative_cite(&candidate, files, doc_file_path);
     }
     if files.contains(&candidate) {
         return Some(candidate);
@@ -415,6 +435,28 @@ fn resolve_cited_file(candidate: &str, files: &BTreeSet<String>) -> Option<Strin
         return None;
     }
     Some(first.clone())
+}
+
+/// Resolve `./` and `../` citations against the citing document's directory.
+/// A cite that climbs above the repository root never binds.
+fn resolve_relative_cite(
+    candidate: &str,
+    files: &BTreeSet<String>,
+    doc_file_path: &str,
+) -> Option<String> {
+    let mut stack: Vec<&str> = doc_file_path.split('/').collect();
+    stack.pop();
+    for segment in candidate.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                stack.pop()?;
+            }
+            other => stack.push(other),
+        }
+    }
+    let joined = stack.join("/");
+    files.contains(&joined).then_some(joined)
 }
 
 #[cfg(test)]

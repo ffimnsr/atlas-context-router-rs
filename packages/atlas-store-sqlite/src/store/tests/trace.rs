@@ -273,3 +273,368 @@ fn trace_path_missing_endpoint_returns_none() {
             .is_none()
     );
 }
+
+fn edge_with_confidence(
+    kind: EdgeKind,
+    src: &str,
+    tgt: &str,
+    file: &str,
+    confidence: f32,
+    tier: Option<&str>,
+) -> Edge {
+    let mut edge = make_edge(kind, src, tgt, file);
+    edge.confidence = confidence;
+    edge.confidence_tier = tier.map(str::to_owned);
+    edge
+}
+
+fn file_graph(store: &mut Store, file: &str, nodes: Vec<Node>, edges: Vec<Edge>) {
+    store
+        .replace_file_graph_for_repo("repo_test", file, file, Some("rust"), None, &nodes, &edges)
+        .unwrap();
+}
+
+fn path_qns(result: &TracePathResult) -> Vec<String> {
+    result
+        .path
+        .as_ref()
+        .expect("path must exist")
+        .nodes
+        .iter()
+        .map(|node| node.qualified_name.clone())
+        .collect()
+}
+
+#[test]
+fn trace_path_prefers_route_with_strongest_weakest_edge() {
+    let mut store = open_in_memory();
+    let a = node("a", "a.rs::fn::a", "a.rs", NodeKind::Function);
+    let b = node("b", "b.rs::fn::b", "b.rs", NodeKind::Function);
+    let c = node("c", "c.rs::fn::c", "c.rs", NodeKind::Function);
+    let d = node("d", "d.rs::fn::d", "d.rs", NodeKind::Function);
+    file_graph(
+        &mut store,
+        "a.rs",
+        vec![a],
+        vec![
+            edge_with_confidence(
+                EdgeKind::Calls,
+                "a.rs::fn::a",
+                "b.rs::fn::b",
+                "a.rs",
+                1.0,
+                Some("definite"),
+            ),
+            edge_with_confidence(
+                EdgeKind::Calls,
+                "a.rs::fn::a",
+                "c.rs::fn::c",
+                "a.rs",
+                1.0,
+                Some("definite"),
+            ),
+        ],
+    );
+    file_graph(
+        &mut store,
+        "b.rs",
+        vec![b],
+        vec![edge_with_confidence(
+            EdgeKind::Calls,
+            "b.rs::fn::b",
+            "d.rs::fn::d",
+            "b.rs",
+            0.9,
+            Some("definite"),
+        )],
+    );
+    file_graph(
+        &mut store,
+        "c.rs",
+        vec![c],
+        vec![edge_with_confidence(
+            EdgeKind::Calls,
+            "c.rs::fn::c",
+            "d.rs::fn::d",
+            "c.rs",
+            0.4,
+            None,
+        )],
+    );
+    file_graph(&mut store, "d.rs", vec![d], vec![]);
+
+    let kinds = calls();
+    let opts = TraceOptions {
+        direction: TraceDirection::Down,
+        edge_kinds: &kinds,
+        max_depth: 3,
+        max_nodes: 50,
+    };
+    let result = store
+        .trace_call_path("a.rs::fn::a", "d.rs::fn::d", &opts)
+        .unwrap()
+        .expect("both endpoints exist");
+    assert_eq!(
+        path_qns(&result),
+        vec!["a.rs::fn::a", "b.rs::fn::b", "d.rs::fn::d"]
+    );
+    let confidence = result.path_confidence.expect("path confidence present");
+    assert_eq!(confidence.label, atlas_core::ProvenanceLabel::Extracted);
+    assert_eq!(confidence.score, 0.9);
+    assert_eq!(confidence.weakest_hop_index, 2);
+    assert_eq!(result.routes_considered, 2);
+    assert!(!result.routes_capped);
+}
+
+#[test]
+fn trace_path_prefers_route_without_import_hub() {
+    let mut store = open_in_memory();
+    let a = node("a", "a.rs::fn::a", "a.rs", NodeKind::Function);
+    let b = node("b", "b.rs::fn::b", "b.rs", NodeKind::Function);
+    let d = node("d", "d.rs::fn::d", "d.rs", NodeKind::Function);
+    let hub = node("hub", "hub.rs::import::hub", "hub.rs", NodeKind::Import);
+    file_graph(
+        &mut store,
+        "a.rs",
+        vec![a],
+        vec![
+            make_edge(EdgeKind::Calls, "a.rs::fn::a", "b.rs::fn::b", "a.rs"),
+            make_edge(
+                EdgeKind::Calls,
+                "a.rs::fn::a",
+                "hub.rs::import::hub",
+                "a.rs",
+            ),
+        ],
+    );
+    file_graph(
+        &mut store,
+        "b.rs",
+        vec![b],
+        vec![make_edge(
+            EdgeKind::Calls,
+            "b.rs::fn::b",
+            "d.rs::fn::d",
+            "b.rs",
+        )],
+    );
+    file_graph(
+        &mut store,
+        "hub.rs",
+        vec![hub],
+        vec![make_edge(
+            EdgeKind::Calls,
+            "hub.rs::import::hub",
+            "d.rs::fn::d",
+            "hub.rs",
+        )],
+    );
+    file_graph(&mut store, "d.rs", vec![d], vec![]);
+
+    let kinds = calls();
+    let opts = TraceOptions {
+        direction: TraceDirection::Down,
+        edge_kinds: &kinds,
+        max_depth: 3,
+        max_nodes: 50,
+    };
+    let result = store
+        .trace_call_path("a.rs::fn::a", "d.rs::fn::d", &opts)
+        .unwrap()
+        .expect("both endpoints exist");
+    assert_eq!(
+        path_qns(&result),
+        vec!["a.rs::fn::a", "b.rs::fn::b", "d.rs::fn::d"]
+    );
+    assert_eq!(result.routes_considered, 2);
+}
+
+#[test]
+fn trace_path_reports_route_cap() {
+    let mut store = open_in_memory();
+    let a = node("a", "a.rs::fn::a", "a.rs", NodeKind::Function);
+    let z = node("z", "z.rs::fn::z", "z.rs", NodeKind::Function);
+    let mut a_edges = Vec::new();
+    let mut file_nodes: Vec<(String, Vec<Node>, Vec<Edge>)> = Vec::new();
+    for index in 0..20 {
+        let mid_qn = format!("m{index}.rs::fn::m{index}");
+        a_edges.push(make_edge(EdgeKind::Calls, "a.rs::fn::a", &mid_qn, "a.rs"));
+        let mut mid_edges = Vec::new();
+        for leaf in 0..20 {
+            let leaf_qn = format!("n{leaf}.rs::fn::n{leaf}");
+            mid_edges.push(make_edge(
+                EdgeKind::Calls,
+                &mid_qn,
+                &leaf_qn,
+                &format!("m{index}.rs"),
+            ));
+        }
+        file_nodes.push((
+            format!("m{index}.rs"),
+            vec![node(
+                "m",
+                &mid_qn,
+                &format!("m{index}.rs"),
+                NodeKind::Function,
+            )],
+            mid_edges,
+        ));
+    }
+    for leaf in 0..20 {
+        let leaf_qn = format!("n{leaf}.rs::fn::n{leaf}");
+        file_nodes.push((
+            format!("n{leaf}.rs"),
+            vec![node(
+                "n",
+                &leaf_qn,
+                &format!("n{leaf}.rs"),
+                NodeKind::Function,
+            )],
+            vec![make_edge(
+                EdgeKind::Calls,
+                &leaf_qn,
+                "z.rs::fn::z",
+                &format!("n{leaf}.rs"),
+            )],
+        ));
+    }
+    file_graph(&mut store, "a.rs", vec![a], a_edges);
+    for (file, nodes, edges) in file_nodes {
+        file_graph(&mut store, &file, nodes, edges);
+    }
+    file_graph(&mut store, "z.rs", vec![z], vec![]);
+
+    let kinds = calls();
+    let opts = TraceOptions {
+        direction: TraceDirection::Down,
+        edge_kinds: &kinds,
+        max_depth: 3,
+        max_nodes: 5_000,
+    };
+    let result = store
+        .trace_call_path("a.rs::fn::a", "z.rs::fn::z", &opts)
+        .unwrap()
+        .expect("both endpoints exist");
+    assert!(result.path.is_some());
+    assert_eq!(result.routes_considered, 256);
+    assert!(result.routes_capped);
+}
+
+#[test]
+fn trace_path_retry_hint_suggests_both_directions() {
+    let mut store = open_in_memory();
+    setup_chain(&mut store);
+    let kinds = calls();
+    let opts = TraceOptions {
+        direction: TraceDirection::Down,
+        edge_kinds: &kinds,
+        max_depth: 3,
+        max_nodes: 50,
+    };
+    let result = store
+        .trace_call_path("c.rs::fn::c", "a.rs::fn::a", &opts)
+        .unwrap()
+        .expect("both endpoints exist");
+    assert!(result.path.is_none());
+    let hint = result.retry_hint.expect("directed miss must hint a retry");
+    assert!(hint.contains("direction: both"), "unexpected hint: {hint}");
+}
+
+#[test]
+fn trace_path_warns_on_near_tie() {
+    let mut store = open_in_memory();
+    let a = node("a", "a.rs::fn::a", "a.rs", NodeKind::Function);
+    let b = node("b", "b.rs::fn::b", "b.rs", NodeKind::Function);
+    let c = node("c", "c.rs::fn::c", "c.rs", NodeKind::Function);
+    let d = node("d", "d.rs::fn::d", "d.rs", NodeKind::Function);
+    file_graph(
+        &mut store,
+        "a.rs",
+        vec![a],
+        vec![
+            make_edge(EdgeKind::Calls, "a.rs::fn::a", "b.rs::fn::b", "a.rs"),
+            make_edge(EdgeKind::Calls, "a.rs::fn::a", "c.rs::fn::c", "a.rs"),
+        ],
+    );
+    file_graph(
+        &mut store,
+        "b.rs",
+        vec![b],
+        vec![edge_with_confidence(
+            EdgeKind::Calls,
+            "b.rs::fn::b",
+            "d.rs::fn::d",
+            "b.rs",
+            1.0,
+            Some("definite"),
+        )],
+    );
+    file_graph(
+        &mut store,
+        "c.rs",
+        vec![c],
+        vec![edge_with_confidence(
+            EdgeKind::Calls,
+            "c.rs::fn::c",
+            "d.rs::fn::d",
+            "c.rs",
+            0.95,
+            Some("definite"),
+        )],
+    );
+    file_graph(&mut store, "d.rs", vec![d], vec![]);
+
+    let kinds = calls();
+    let opts = TraceOptions {
+        direction: TraceDirection::Down,
+        edge_kinds: &kinds,
+        max_depth: 3,
+        max_nodes: 50,
+    };
+    let result = store
+        .trace_call_path("a.rs::fn::a", "d.rs::fn::d", &opts)
+        .unwrap()
+        .expect("both endpoints exist");
+    assert_eq!(result.routes_considered, 2);
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("near-tie")),
+        "expected near-tie warning, got {:?}",
+        result.warnings
+    );
+}
+
+#[test]
+fn trace_path_is_deterministic_across_calls() {
+    let mut store = open_in_memory();
+    setup_chain(&mut store);
+    let kinds = calls();
+    let opts = TraceOptions {
+        direction: TraceDirection::Down,
+        edge_kinds: &kinds,
+        max_depth: 3,
+        max_nodes: 50,
+    };
+    let first = store
+        .trace_call_path("a.rs::fn::a", "c.rs::fn::c", &opts)
+        .unwrap()
+        .expect("both endpoints exist");
+    for _ in 0..3 {
+        let next = store
+            .trace_call_path("a.rs::fn::a", "c.rs::fn::c", &opts)
+            .unwrap()
+            .expect("both endpoints exist");
+        assert_eq!(path_qns(&next), path_qns(&first));
+        assert_eq!(
+            next.path_confidence
+                .map(|confidence| confidence.weakest_edge_qn),
+            first
+                .path_confidence
+                .as_ref()
+                .map(|confidence| confidence.weakest_edge_qn.clone())
+        );
+        assert_eq!(next.routes_considered, first.routes_considered);
+    }
+}

@@ -118,9 +118,24 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "file parser key",
         up_sql: include_str!("migrations/023_file_parser_key.sql"),
     },
+    Migration {
+        version: 24,
+        name: "community partition cache",
+        up_sql: include_str!("migrations/024_community_partition_cache.sql"),
+    },
+    Migration {
+        version: 25,
+        name: "node rationale fts",
+        up_sql: include_str!("migrations/025_node_rationale_fts.sql"),
+    },
+    Migration {
+        version: 26,
+        name: "built at commit",
+        up_sql: include_str!("migrations/026_built_at_commit.sql"),
+    },
 ];
 
-pub const LATEST_VERSION: i32 = 23;
+pub const LATEST_VERSION: i32 = 26;
 
 pub const MIGRATION_SET: MigrationSet = MigrationSet {
     db_kind: "worldtree",

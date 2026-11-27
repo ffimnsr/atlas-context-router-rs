@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result};
 use atlas_core::{EdgeKind, provenance_label};
-use atlas_search::{AskMode, AskOptions, ask};
+use atlas_search::{AskMode, AskOptions, AskResult, ask};
 use serde_json::{Map, Value, json};
 
 use crate::tool_result::{
@@ -14,9 +14,61 @@ use crate::tool_result::{
 
 use super::shared::{open_store, str_arg, string_array_arg, u64_arg};
 
+/// Feed successful ask seed→hit pairs into the session experience ledger.
+/// Best-effort: a missing session store must never fail the query.
+fn record_ask_experience(repo_root: &str, db_path: &str, question: &str, result: &AskResult) {
+    use std::collections::HashSet;
+
+    let Some(source_seed) = result.seeds.first() else {
+        return;
+    };
+    let session_db = atlas_adapters::derive_session_db_path(db_path);
+    let Ok(mut session) = atlas_session::SessionStore::open(&session_db) else {
+        return;
+    };
+    let repo_id = atlas_repo::stable_repo_id(camino::Utf8Path::new(repo_root));
+    let commit = atlas_repo::head_ref(camino::Utf8Path::new(repo_root)).unwrap_or_default();
+    let seed_set: HashSet<&str> = result
+        .seeds
+        .iter()
+        .map(|seed| seed.qualified_name.as_str())
+        .collect();
+    let source_uri = format!(
+        "atlas://repo/{repo_id}/symbol/{}",
+        source_seed.qualified_name
+    );
+    let mut recorded = 0usize;
+    for node in result
+        .nodes
+        .iter()
+        .filter(|node| !seed_set.contains(node.qualified_name.as_str()))
+        .take(3)
+    {
+        let target_uri = format!("atlas://repo/{repo_id}/symbol/{}", node.qualified_name);
+        let edge = atlas_session::NewExperienceEdge {
+            repo_root: repo_root.to_owned(),
+            source_uri: source_uri.clone(),
+            target_uri,
+            query_text: question.to_owned(),
+            trace_summary: "ask seed -> hit".to_owned(),
+            commit_sha: commit.clone(),
+            source_file_hash: None,
+            target_file_hash: None,
+            confidence: source_seed.score.clamp(0.0, 1.0),
+            query_embedding: None,
+        };
+        if session.record_experience_edge(&edge).is_ok() {
+            recorded += 1;
+            if recorded >= 3 {
+                break;
+            }
+        }
+    }
+}
+
 pub(crate) fn tool_ask_graph(
     args: Option<&serde_json::Value>,
-    _repo_root: &str,
+    repo_root: &str,
     db_path: &str,
     output_format: crate::output::OutputFormat,
 ) -> Result<Value> {
@@ -78,6 +130,26 @@ pub(crate) fn tool_ask_graph(
 
     let store = open_store(db_path)?;
     let result = ask(&store, &options).context("ask failed")?;
+    let config =
+        atlas_engine::Config::load(&atlas_engine::paths::atlas_dir(repo_root)).unwrap_or_default();
+    let seed_names: Vec<String> = result
+        .seeds
+        .iter()
+        .map(|seed| seed.qualified_name.clone())
+        .collect();
+    atlas_engine::query_log::record(
+        &config,
+        &atlas_engine::query_log::QueryLogEntry {
+            ts: atlas_core::format_rfc3339(atlas_core::now_utc()),
+            kind: "ask",
+            question: &options.question,
+            seeds: &seed_names,
+            nodes_returned: result.nodes.len(),
+            duration_ms: 0,
+            truncated: result.truncated,
+        },
+    );
+    record_ask_experience(repo_root, db_path, &options.question, &result);
 
     let seeds: Vec<Value> = result
         .seeds

@@ -335,3 +335,22 @@ fn finish_build_persists_degraded_state_and_stop_reason() {
     );
     assert_eq!(status.files_skipped_by_byte_budget, 2);
 }
+
+#[test]
+fn built_at_commit_roundtrip_and_status_field() {
+    let store = open_in_memory();
+    assert_eq!(store.built_at_commit("/repo").unwrap(), None);
+    store
+        .set_built_at_commit("/repo", "repo_1", "abc123")
+        .unwrap();
+    assert_eq!(
+        store.built_at_commit("/repo").unwrap().as_deref(),
+        Some("abc123")
+    );
+    let status = store.get_build_status("/repo").unwrap().unwrap();
+    assert_eq!(status.built_at_commit.as_deref(), Some("abc123"));
+    assert_eq!(
+        store.latest_built_at_commit().unwrap().as_deref(),
+        Some("abc123")
+    );
+}

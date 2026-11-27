@@ -28,6 +28,30 @@ pub fn run_hook(cli: &Cli) -> Result<()> {
     let graph_db_path = db_path(cli, &repo);
     let mut payload = read_hook_payload()?;
     let frontend = hook_frontend();
+    let hook_config =
+        atlas_engine::Config::load(&atlas_engine::paths::atlas_dir(&repo)).unwrap_or_default();
+
+    // Opt-in artifact refresh after a commit or merge. Best-effort: docs failure
+    // must never block the host git flow.
+    if hook_config.hooks.refresh_docs && docs_refresh_triggered(&payload) {
+        match crate::commands::docs_gen::refresh_docs_artifacts(&repo, &graph_db_path) {
+            Ok(count) => eprintln!("atlas: refreshed {count} docs artifact(s) in .atlas/docs"),
+            Err(error) => eprintln!("atlas: docs refresh failed (ignored): {error:#}"),
+        }
+    }
+
+    // Guard nudge budget is per session. Restate after a compact so a
+    // post-compaction agent sees the hint again instead of silence.
+    let is_pre_compact = resolve_hook_policy(event)
+        .map(|policy| policy.canonical_event == "pre-compact")
+        .unwrap_or(false);
+    if is_pre_compact {
+        let session = payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .unwrap_or("default");
+        guard::reset_session(&repo, session);
+    }
 
     // ICM-D3: on SessionStart, generate the wake-up pack best-effort and store
     // its success/failure metadata in the recorded session event. Generation
@@ -170,6 +194,13 @@ fn overview_triggered(payload: &Value) -> bool {
     {
         return true;
     }
+    payload
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|command| command.contains("git commit") || command.contains("git merge"))
+}
+
+fn docs_refresh_triggered(payload: &Value) -> bool {
     payload
         .get("command")
         .and_then(Value::as_str)

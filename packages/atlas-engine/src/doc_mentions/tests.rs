@@ -225,6 +225,181 @@ fn ambiguous_bare_mentions_never_emit_edges() {
 }
 
 #[test]
+fn relative_citations_are_confined_to_document_directory() {
+    let mut store = Store::open(":memory:").unwrap();
+    store.migrate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    persist(
+        &mut store,
+        vec![
+            vec![
+                file_node("src/lib.rs"),
+                node(
+                    NodeKind::Method,
+                    "render",
+                    "src/lib.rs::struct::Widget::method::render",
+                    "src/lib.rs",
+                    Some("src/lib.rs::struct::Widget"),
+                ),
+                file_node("docs/local.rs"),
+                node(
+                    NodeKind::Function,
+                    "helper",
+                    "docs/local.rs::fn::helper",
+                    "docs/local.rs",
+                    Some("docs/local.rs"),
+                ),
+            ],
+            vec![heading(
+                "docs/deep/guide.md",
+                "docs/deep/guide.md::heading::document.guide",
+                1,
+                8,
+                &[
+                    ("../local.rs::helper", 3),
+                    ("../../src/lib.rs::Widget::render", 4),
+                    ("../../../src/lib.rs::Widget", 5),
+                ],
+            )],
+        ],
+    );
+    write_doc(
+        &dir,
+        "docs/deep/guide.md",
+        "# Guide\n\nUse `../local.rs::helper`, `../../src/lib.rs::Widget::render`, and `../../../src/lib.rs::Widget`.\n",
+    );
+    let root = Utf8Path::from_path(dir.path()).unwrap();
+    let summary = refresh_doc_mentions(&mut store, root, "repo_a").unwrap();
+    assert_eq!(summary.resolved, 2);
+    assert_eq!(summary.ambiguous, 0);
+    let targets: Vec<String> = store
+        .edges_by_file_for_repo("repo_a", "docs/deep/guide.md")
+        .unwrap()
+        .into_iter()
+        .filter(|edge| edge.confidence_tier.as_deref() == Some(MENTION_PATH_TIER))
+        .map(|edge| edge.target_qn)
+        .collect();
+    assert!(targets.contains(&"docs/local.rs::fn::helper".to_owned()));
+    assert!(targets.contains(&"src/lib.rs::struct::Widget::method::render".to_owned()));
+    assert_eq!(targets.len(), 2, "escaping relative cite must not bind");
+}
+
+#[test]
+fn doc_only_edit_refreshes_mention_edges() {
+    let mut store = Store::open(":memory:").unwrap();
+    store.migrate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    persist(
+        &mut store,
+        vec![
+            vec![
+                file_node("src/lib.rs"),
+                node(
+                    NodeKind::Struct,
+                    "Widget",
+                    "src/lib.rs::struct::Widget",
+                    "src/lib.rs",
+                    Some("src/lib.rs"),
+                ),
+                node(
+                    NodeKind::Struct,
+                    "Gadget",
+                    "src/lib.rs::struct::Gadget",
+                    "src/lib.rs",
+                    Some("src/lib.rs"),
+                ),
+            ],
+            vec![heading(
+                "docs/guide.md",
+                "docs/guide.md::heading::document.usage",
+                1,
+                5,
+                &[("Widget", 2)],
+            )],
+        ],
+    );
+    write_doc(
+        &dir,
+        "docs/guide.md",
+        "# Usage\n\n`Widget` in `src/lib.rs`\n",
+    );
+    let root = Utf8Path::from_path(dir.path()).unwrap();
+    let first = refresh_doc_mentions(&mut store, root, "repo_a").unwrap();
+    assert_eq!(first.resolved, 1);
+
+    persist(
+        &mut store,
+        vec![vec![heading(
+            "docs/guide.md",
+            "docs/guide.md::heading::document.usage",
+            1,
+            5,
+            &[("Gadget", 2)],
+        )]],
+    );
+    let second = refresh_doc_mentions(&mut store, root, "repo_a").unwrap();
+    assert_eq!(second.resolved, 1);
+    let targets: Vec<String> = store
+        .edges_by_file_for_repo("repo_a", "docs/guide.md")
+        .unwrap()
+        .into_iter()
+        .map(|edge| edge.target_qn)
+        .collect();
+    assert_eq!(targets, vec!["src/lib.rs::struct::Gadget".to_owned()]);
+}
+
+#[test]
+fn code_only_edit_refreshes_mention_edges() {
+    let mut store = Store::open(":memory:").unwrap();
+    store.migrate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    persist(
+        &mut store,
+        vec![
+            vec![file_node("src/lib.rs")],
+            vec![heading(
+                "docs/guide.md",
+                "docs/guide.md::heading::document.usage",
+                1,
+                5,
+                &[("Widget", 2)],
+            )],
+        ],
+    );
+    write_doc(
+        &dir,
+        "docs/guide.md",
+        "# Usage\n\n`Widget` in `src/lib.rs`\n",
+    );
+    let root = Utf8Path::from_path(dir.path()).unwrap();
+    let before = refresh_doc_mentions(&mut store, root, "repo_a").unwrap();
+    assert_eq!(before.resolved, 0);
+
+    persist(
+        &mut store,
+        vec![vec![
+            file_node("src/lib.rs"),
+            node(
+                NodeKind::Struct,
+                "Widget",
+                "src/lib.rs::struct::Widget",
+                "src/lib.rs",
+                Some("src/lib.rs"),
+            ),
+        ]],
+    );
+    let after = refresh_doc_mentions(&mut store, root, "repo_a").unwrap();
+    assert_eq!(after.resolved, 1);
+    let targets: Vec<String> = store
+        .edges_by_file_for_repo("repo_a", "docs/guide.md")
+        .unwrap()
+        .into_iter()
+        .map(|edge| edge.target_qn)
+        .collect();
+    assert_eq!(targets, vec!["src/lib.rs::struct::Widget".to_owned()]);
+}
+
+#[test]
 fn prose_label_requires_section_evidence_and_refresh_is_idempotent() {
     let mut store = Store::open(":memory:").unwrap();
     store.migrate().unwrap();

@@ -131,7 +131,7 @@ impl ParserRegistry {
             old_tree,
         };
         let mut parsed = handler.parse_checked(&ctx)?;
-        crate::lang::rationale::attach_rationale(&mut parsed.0, source);
+        crate::lang::rationale::attach_for_language(&mut parsed.0, source);
         Ok(Some(parsed))
     }
 

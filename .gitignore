@@ -58,3 +58,10 @@ coverage/
 
 # Repo references
 /repo-refs
+
+# Benchmark harness: keep docs, ignore downloads, scratch, and results
+!benchmarks/README.md
+/benchmarks/.work/
+/benchmarks/results/
+/benchmarks/datasets/
+__pycache__/

@@ -144,6 +144,8 @@ pub enum ExternalExtractor {
     Scala,
     Ruby,
     Bash,
+    /// Built-in line-scanning SQL schema profile (no grammar linked).
+    Sql,
 }
 
 impl ExternalExtractor {
@@ -157,6 +159,7 @@ impl ExternalExtractor {
             Self::Scala => "scala",
             Self::Ruby => "ruby",
             Self::Bash => "bash",
+            Self::Sql => "sql",
         }
     }
 
@@ -170,6 +173,7 @@ impl ExternalExtractor {
             Self::Scala => &["scala", "sc"],
             Self::Ruby => &["rb"],
             Self::Bash => &["sh", "bash"],
+            Self::Sql => &["sql"],
         }
     }
 
@@ -183,6 +187,7 @@ impl ExternalExtractor {
             Self::Scala => "tree_sitter_scala",
             Self::Ruby => "tree_sitter_ruby",
             Self::Bash => "tree_sitter_bash",
+            Self::Sql => "",
         }
     }
 }
@@ -299,6 +304,7 @@ impl ExternalParserConfig {
                 .lib_function
                 .as_deref()
                 .is_none_or(|function| function.trim().is_empty())
+                && extractor != ExternalExtractor::Sql
             {
                 self.lib_function = Some(extractor.default_lib_function().to_owned());
             }
@@ -355,7 +361,8 @@ impl ExternalParserConfig {
             );
         } else {
             ensure!(
-                self.grammar_dir.is_some() != self.lib_path.is_some(),
+                self.extractor == Some(ExternalExtractor::Sql)
+                    || self.grammar_dir.is_some() != self.lib_path.is_some(),
                 "parsers.external '{label}' must configure exactly one of grammar_dir or lib_path"
             );
         }
@@ -634,6 +641,9 @@ impl ExternalLangParser {
         if config.extraction_mode() == Some(ExternalExtractionMode::Plugin) {
             return Self::assemble(&config, None);
         }
+        if config.extractor == Some(ExternalExtractor::Sql) {
+            return Self::assemble(&config, None);
+        }
         let language = load_external_language(&config)?;
         Self::assemble(&config, Some(language))
     }
@@ -668,10 +678,14 @@ impl ExternalLangParser {
                 let extractor = config
                     .extractor
                     .expect("validated profile mode requires an extractor");
-                extractor.build(
-                    language.expect("profile mode requires a loaded grammar"),
-                    extensions.clone(),
-                )?
+                if extractor == ExternalExtractor::Sql {
+                    Box::new(crate::lang::sql::SqlParser::new(extensions.clone()))
+                } else {
+                    extractor.build(
+                        language.expect("profile mode requires a loaded grammar"),
+                        extensions.clone(),
+                    )?
+                }
             }
             Some(ExternalExtractionMode::Query) => Box::new(QueryExternalParser::new(
                 config,

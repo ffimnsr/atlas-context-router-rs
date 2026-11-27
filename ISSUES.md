@@ -240,9 +240,9 @@ Rules:
 
 - [ ] record pre-patch `cargo test --workspace` result, release binary size, and `atlas --json status` output for this repository
 - [ ] record an `atlas trace` JSON snapshot for two known connected symbols as the path-output baseline
-- [ ] run `atlas communities detect` twice on this repository and record any community name/id churn between runs
-- [ ] add an ask-eval fixture corpus under `packages/atlas-search/tests/support/` covering unique labels, dotted names, same-name tests vs source, Markdown citations, and one ambiguous name
-- [ ] keep `query_graph_rejects_unrecognized_natural_language_intent_phrase` green while adding the ask surface (rejection contract unchanged)
+- [x] run `atlas communities detect` twice on this repository and record any community name/id churn between runs
+- [x] add an ask-eval fixture corpus under `packages/atlas-search/tests/support/` covering unique labels, dotted names, same-name tests vs source, Markdown citations, and one ambiguous name
+- [x] keep `query_graph_rejects_unrecognized_natural_language_intent_phrase` green while adding the ask surface (rejection contract unchanged)
 
 #### Phase 1 — Edge provenance and `also_seen`
 
@@ -272,58 +272,58 @@ Rules:
 
 #### Phase 3 — Path evidence
 
-- [ ] extend `trace_call_path` in `packages/atlas-store-sqlite/src/store/trace.rs` to enumerate equal-length shortest paths bounded at 256 routes and choose by `(hub_penalty, weakest_provenance, deterministic tie-break)` where hub penalty counts intermediate `NodeKind::Import` nodes
-- [ ] add `path_confidence { label, weakest_hop_index, weakest_edge_qn, score }`, `routes_considered`, and `routes_capped` to `TracePathResult`
-- [ ] print a `Path confidence: <label> (weakest hop N: <relation>, score S)` line in `atlas trace --to` output and in `trace_calls` structured output
-- [ ] add a no-path retry hint suggesting `direction: both` for directed searches and a near-tie warning when top two endpoint scores are within 10%
-- [ ] add tests for weakest-edge route preference, hub-penalty preference, route cap reporting, the retry hint, and determinism across repeated calls
+- [x] extend `trace_call_path` in `packages/atlas-store-sqlite/src/store/trace.rs` to enumerate equal-length shortest paths bounded at 256 routes and choose by `(hub_penalty, weakest_provenance, deterministic tie-break)` where hub penalty counts intermediate `NodeKind::Import` nodes
+- [x] add `path_confidence { label, weakest_hop_index, weakest_edge_qn, score }`, `routes_considered`, and `routes_capped` to `TracePathResult`
+- [x] print a `Path confidence: <label> (weakest hop N: <relation>, score S)` line in `atlas trace --to` output and in `trace_calls` structured output
+- [x] add a no-path retry hint suggesting `direction: both` for directed searches and a near-tie warning when top two endpoint scores are within 10%
+- [x] add tests for weakest-edge route preference, hub-penalty preference, route cap reporting, the retry hint, and determinism across repeated calls
 
 #### Phase 4 — Markdown mention resolution
 
-- [ ] emit inline-code-span mention markers from `packages/atlas-parser/src/lang/markdown.rs` onto the containing heading node as bounded `extra_json.mentions` entries `{text, line}`
-- [ ] add `packages/atlas-engine/src/doc_mentions.rs` resolving path-qualified mentions against the cited file (exact repo-relative path, then unique segment-aligned suffix; explicit `./` and `../` cites confined to the document directory) and walking `Contains`/`Defines` owner chains, emitting `References` edges with confidence 1.0 and tier `markdown_mention_path`
-- [ ] resolve bare mentions in `doc_mentions.rs` only when exactly one callable/type node (`Function`, `Method`, `Class`, `Struct`, `Interface`, `Trait`, `Enum`) carries the label case-sensitively, excluding data nodes and JSON-key-like labels, emitting `References` edges with confidence 0.95 and tier `markdown_mention`
-- [ ] enforce dotted-qualifier matching in `doc_mentions.rs`: every qualifier must be a label on the owner chain or a path segment, so `time.sleep` never binds a repo-local `sleep`
-- [ ] enforce section-scoped evidence for prose-like bare labels (no `_`, no camelCase): the citing section must also mention the owning class or the defining file path, otherwise no edge
-- [ ] count unresolved ambiguous mentions as `mention_ambiguous` and resolved mentions as `mention_resolved` in the build/update summary; ambiguity never emits an edge
-- [ ] run the mention pass at the end of every build and update so doc-only and code-only edits both refresh links
-- [ ] add tests for path-qualified, dotted, prose-evidence, relative-confine, and ambiguity-refusal cases plus incremental re-run on a doc-only edit and a code-only edit
+- [x] emit inline-code-span mention markers from `packages/atlas-parser/src/lang/markdown.rs` onto the containing heading node as bounded `extra_json.mentions` entries `{text, line}`
+- [x] add `packages/atlas-engine/src/doc_mentions.rs` resolving path-qualified mentions against the cited file (exact repo-relative path, then unique segment-aligned suffix; explicit `./` and `../` cites confined to the document directory) and walking `Contains`/`Defines` owner chains, emitting `References` edges with confidence 1.0 and tier `markdown_mention_path`
+- [x] resolve bare mentions in `doc_mentions.rs` only when exactly one callable/type node (`Function`, `Method`, `Class`, `Struct`, `Interface`, `Trait`, `Enum`) carries the label case-sensitively, excluding data nodes and JSON-key-like labels, emitting `References` edges with confidence 0.95 and tier `markdown_mention`
+- [x] enforce dotted-qualifier matching in `doc_mentions.rs`: every qualifier must be a label on the owner chain or a path segment, so `time.sleep` never binds a repo-local `sleep`
+- [x] enforce section-scoped evidence for prose-like bare labels (no `_`, no camelCase): the citing section must also mention the owning class or the defining file path, otherwise no edge
+- [x] count unresolved ambiguous mentions as `mention_ambiguous` and resolved mentions as `mention_resolved` in the build/update summary; ambiguity never emits an edge
+- [x] run the mention pass at the end of every build and update so doc-only and code-only edits both refresh links
+- [x] add tests for path-qualified, dotted, prose-evidence, relative-confine, and ambiguity-refusal cases plus incremental re-run on a doc-only edit and a code-only edit
 
 #### Phase 5 — Search guard and model-facing text hygiene
 
-- [ ] add `packages/atlas-core/src/text_safe.rs` with `sanitize_model_text(input, cap)`, `is_safe_command_arg(input)`, and `redact_secrets_before_truncate(input, cap)`; if a redaction helper already exists, move or re-export it here so all surfaces share one implementation
-- [ ] adopt `text_safe` on hook hints, ask renderer output, rationale text, docs section output, and HTML/wiki/report rendering
-- [ ] add advisory search-guard handling to the shared hook pipeline (`packages/atlas-agent-events` plus the CLI hook runtime): on `pre-tool-use` with a Grep pattern or a Bash grep/rg invocation, extract up to 3 identifier-like terms and emit a suggested `atlas ask` command with up to 5 matching node lines
-- [ ] route Bash file-read commands (`cat`/`head`/`tail`/`sed -n` and similar) through the read guard and emit the file's top symbols by line as the hint
-- [ ] enforce guard budgets and scoping: at most one nudge per session per tool target, restated on compact; skip out-of-project paths, `.atlas/` outputs, and soften (not hide) the nudge on stale graphs
-- [ ] make every guard error path fail open and add tests for malformed payloads, out-of-project skip, staleness softening, and budget exhaustion
-- [ ] add `[hooks] search_guard = "off" | "nudge" | "strict"` config; `nudge` is the default and `strict` denies only the first Read/Grep of indexed, fresh code once per session
-- [ ] add a strict-mode test proving deny happens once per session and downgrades to the nudge afterwards
-- [ ] add sanitizer tests for control-character stripping, whitespace collapsing, length capping, redaction-before-truncation order, and safe-arg gating on suggested commands
-- [ ] update `packages/atlas-cli/skill-data/core/SKILL.md` guard guidance and keep `packages/atlas-cli/src/skills.rs` and install tests aligned
+- [x] add `packages/atlas-core/src/text_safe.rs` with `sanitize_model_text(input, cap)`, `is_safe_command_arg(input)`, and `redact_secrets_before_truncate(input, cap)`; if a redaction helper already exists, move or re-export it here so all surfaces share one implementation
+- [x] adopt `text_safe` on hook hints, ask renderer output, rationale text, docs section output, and HTML/wiki/report rendering
+- [x] add advisory search-guard handling to the shared hook pipeline (`packages/atlas-agent-events` plus the CLI hook runtime): on `pre-tool-use` with a Grep pattern or a Bash grep/rg invocation, extract up to 3 identifier-like terms and emit a suggested `atlas ask` command with up to 5 matching node lines
+- [x] route Bash file-read commands (`cat`/`head`/`tail`/`sed -n` and similar) through the read guard and emit the file's top symbols by line as the hint
+- [x] enforce guard budgets and scoping: at most one nudge per session per tool target, restated on compact; skip out-of-project paths, `.atlas/` outputs, and soften (not hide) the nudge on stale graphs
+- [x] make every guard error path fail open and add tests for malformed payloads, out-of-project skip, staleness softening, and budget exhaustion
+- [x] add `[hooks] search_guard = "off" | "nudge" | "strict"` config; `nudge` is the default and `strict` denies only the first Read/Grep of indexed, fresh code once per session
+- [x] add a strict-mode test proving deny happens once per session and downgrades to the nudge afterwards
+- [x] add sanitizer tests for control-character stripping, whitespace collapsing, length capping, redaction-before-truncation order, and safe-arg gating on suggested commands
+- [x] update `packages/atlas-cli/skill-data/core/SKILL.md` guard guidance and keep `packages/atlas-cli/src/skills.rs` and install tests aligned
 
 #### Phase 6 — Community identity and quality
 
-- [ ] add `exclude_hubs_percentile`, `split_max_fraction` (default 0.25, min size 10), `cohesion_split_threshold` (default 0.05, min size 50), and `ambiguous_weight` (default 0.5) to `CommunityDetectionOptions` in `packages/atlas-engine/src/communities.rs`
-- [ ] implement hub exclusion: hold out nodes above the percentile during partitioning, reattach them by majority-vote neighbor community, follow stranded nodes to their hub, and give isolates singleton communities
-- [ ] implement split passes: re-partition oversized communities on their subgraph and re-split low-cohesion communities using internal-weight/incident-weight cohesion
-- [ ] apply `ambiguous_weight` to Phase 1 `Ambiguous` edges before partitioning so uncertain edges do not glue clusters
-- [ ] make community ordering deterministic with `(-member_count, sorted member tuple)` and add a consecutive-run determinism test
-- [ ] add a `member_signature` column to the communities table via an additive worldtree store migration and persist `sha256(sorted members)` truncated to 16 hex chars per community
-- [ ] add remap-to-previous identity: greedy max-overlap one-to-one matching of new communities onto previous names, keeping a name only when the signature matches or shared members are a strict majority of both sets, assigning fresh deterministic names to the rest
-- [ ] add a topology-hash partition cache (sorted nodes + edges + params) with fail-open cache use and byte-identical cache-hit results
-- [ ] re-run the Phase 0 churn scenario and assert consecutive detections on an unchanged graph produce identical ids, names, and labels
+- [x] add `exclude_hubs_percentile`, `split_max_fraction` (default 0.25, min size 10), `cohesion_split_threshold` (default 0.05, min size 50), and `ambiguous_weight` (default 0.5) to `CommunityDetectionOptions` in `packages/atlas-engine/src/communities.rs`
+- [x] implement hub exclusion: hold out nodes above the percentile during partitioning, reattach them by majority-vote neighbor community, follow stranded nodes to their hub, and give isolates singleton communities
+- [x] implement split passes: re-partition oversized communities on their subgraph and re-split low-cohesion communities using internal-weight/incident-weight cohesion
+- [x] apply `ambiguous_weight` to Phase 1 `Ambiguous` edges before partitioning so uncertain edges do not glue clusters
+- [x] make community ordering deterministic with `(-member_count, sorted member tuple)` and add a consecutive-run determinism test
+- [x] add a `member_signature` column to the communities table via an additive worldtree store migration and persist `sha256(sorted members)` truncated to 16 hex chars per community
+- [x] add remap-to-previous identity: greedy max-overlap one-to-one matching of new communities onto previous names, keeping a name only when the signature matches or shared members are a strict majority of both sets, assigning fresh deterministic names to the rest
+- [x] add a topology-hash partition cache (sorted nodes + edges + params) with fail-open cache use and byte-identical cache-hit results
+- [x] re-run the Phase 0 churn scenario and assert consecutive detections on an unchanged graph produce identical ids, names, and labels
 
 #### Phase 7 — Rationale capture and decision links
 
-- [ ] add `packages/atlas-parser/src/lang/rust/rationale.rs` capturing `// NOTE:`, `// WHY:`, `// HACK:`, `/* RATIONALE:` forms and `///` doc comments attached to file, type, function, and method nodes
-- [ ] add matching rationale modules for `python`, `javascript`, and `go` with the same capture forms and per-language doc-comment syntax
-- [ ] skip auto-generated files for docstring-as-rationale using `DO NOT EDIT`, `@generated`, protobuf/OpenAPI markers, and Alembic/Django migration shapes
-- [ ] store rationale on the owning node as `extra_json.rationale: [{line, kind, text}]` with text passed through `redact_secrets_before_truncate` capped at 300 characters
-- [ ] add rationale text to the node FTS document in `packages/atlas-store-sqlite/src/store/search.rs` and add a test that a rationale-only term matches the owning node
-- [ ] add a `decision_symbol_links (decision_id, qualified_name)` table via an additive session store migration, populated from code spans in decision bodies using the Phase 4 resolution rules
-- [ ] surface linked symbols in `search_decisions` results and adjacent decisions in `get_context` output for target symbols
-- [ ] add tests for capture forms, generated-file skipping, redaction-before-truncation order, FTS matching, and decision-link roundtrip
+- [x] add `packages/atlas-parser/src/lang/rust/rationale.rs` capturing `// NOTE:`, `// WHY:`, `// HACK:`, `/* RATIONALE:` forms and `///` doc comments attached to file, type, function, and method nodes
+- [x] add matching rationale modules for `python`, `javascript`, and `go` with the same capture forms and per-language doc-comment syntax
+- [x] skip auto-generated files for docstring-as-rationale using `DO NOT EDIT`, `@generated`, protobuf/OpenAPI markers, and Alembic/Django migration shapes
+- [x] store rationale on the owning node as `extra_json.rationale: [{line, kind, text}]` with text passed through `redact_secrets_before_truncate` capped at 300 characters
+- [x] add rationale text to the node FTS document in `packages/atlas-store-sqlite/src/store/search.rs` and add a test that a rationale-only term matches the owning node
+- [x] add a `decision_symbol_links (decision_id, qualified_name)` table via an additive session store migration, populated from code spans in decision bodies using the Phase 4 resolution rules
+- [x] surface linked symbols in `search_decisions` results and adjacent decisions in `get_context` output for target symbols
+- [x] add tests for capture forms, generated-file skipping, redaction-before-truncation order, FTS matching, and decision-link roundtrip
 
 #### Phase 8 — MCP config ingestion
 
@@ -336,43 +336,43 @@ Rules:
 
 #### Phase 9 — Per-language cache invalidation
 
-- [ ] add `pub const EXTRACTOR_REVISION: u32` to every bundled language module in `packages/atlas-parser/src/lang/`, with the change reason recorded beside each constant
-- [ ] define the per-language cache key as `(language, EXTRACTOR_REVISION, grammar ABI version)` in `packages/atlas-engine/src/parser_fingerprint.rs` while keeping the whole-config fingerprint fail-closed gate unchanged
-- [ ] add a `parser_key` column to the `files` table via an additive worldtree store migration and record the key on every persist
-- [ ] extend build file-hash reuse to additionally require `parser_key` equality so a single-language revision bump re-extracts only that language's files
-- [ ] report per-language revisions and next-build re-extract counts in `atlas status` and `atlas doctor`
-- [ ] add tests proving a single-language revision bump re-parses only that language's files, other languages reuse rows, and a whole-config change still fails closed
+- [x] add `pub const EXTRACTOR_REVISION: u32` to every bundled language module in `packages/atlas-parser/src/lang/`, with the change reason recorded beside each constant
+- [x] define the per-language cache key as `(language, EXTRACTOR_REVISION, grammar ABI version)` in `packages/atlas-engine/src/parser_fingerprint.rs` while keeping the whole-config fingerprint fail-closed gate unchanged
+- [x] add a `parser_key` column to the `files` table via an additive worldtree store migration and record the key on every persist
+- [x] extend build file-hash reuse to additionally require `parser_key` equality so a single-language revision bump re-extracts only that language's files
+- [x] report per-language revisions and next-build re-extract counts in `atlas status` and `atlas doctor`
+- [x] add tests proving a single-language revision bump re-parses only that language's files, other languages reuse rows, and a whole-config change still fails closed
 
 #### Phase 10 — Coverage, freshness, and stats honesty
 
-- [ ] add `files_scanned`, `files_represented`, and `unclassified_top_extensions: Vec<(String, usize)>` to build and update summaries, computed from tracked files whose extension maps to no parser
-- [ ] print the coverage block with a one-line verdict in `atlas status` and `atlas doctor`, keeping the same JSON field names
-- [ ] add a single `is_structural_node(&Node)` predicate in `atlas-core` for File/Import/Package scaffolding and adopt it in every node-count figure in insights metrics, communities, and generated docs
-- [ ] add drift tests asserting every node-count call site uses the shared predicate
-- [ ] record `built_at_commit` from `git rev-parse HEAD` in build state during build and print it with a compare hint in `atlas status`
-- [ ] add `built_at_commit` and Phase 1's `confidence_mix` to `list_graph_stats` output
-- [ ] document `atlas ask` exit codes in README with a short scripting example
+- [x] add `files_scanned`, `files_represented`, and `unclassified_top_extensions: Vec<(String, usize)>` to build and update summaries, computed from tracked files whose extension maps to no parser
+- [x] print the coverage block with a one-line verdict in `atlas status` and `atlas doctor`, keeping the same JSON field names
+- [x] add a single `is_structural_node(&Node)` predicate in `atlas-core` for File/Import/Package scaffolding and adopt it in every node-count figure in insights metrics, communities, and generated docs
+- [x] add drift tests asserting every node-count call site uses the shared predicate
+- [x] record `built_at_commit` from `git rev-parse HEAD` in build state during build and print it with a compare hint in `atlas status`
+- [x] add `built_at_commit` and Phase 1's `confidence_mix` to `list_graph_stats` output
+- [x] document `atlas ask` exit codes in README with a short scripting example
 
 #### Phase 11 — Report, wiki, HTML artifacts, and hook refresh
 
-- [ ] add `atlas docs report` writing `.atlas/docs/ARCHITECTURE_REPORT.md` with the coverage block, god nodes (top-degree real nodes with optional hub-percentile exclusion), cross-community surprising connections, import cycles, a community table with labels and signatures, and suggested questions
-- [ ] add `atlas docs wiki` writing one `community-<slug>.md` per community plus `index.md` linking god nodes and communities, with bounded member lists using `+ N more` lines
-- [ ] add `DocsExportFormat::Html` and `packages/atlas-docs/src/html.rs` rendering a single self-contained `graph.html` with inline JS, community colors, click-to-filter, a 5,000-node default cap, and an aggregated community view above the cap
-- [ ] honor `max_nodes`/`max_edges` with omitted-counts reporting and pass every label through `sanitize_model_text` in the HTML renderer
-- [ ] add `[hooks] refresh_docs = true` config wiring a post-commit/post-merge hook action that regenerates report, wiki, and diagrams into `.atlas/docs/`
-- [ ] add determinism tests asserting a fixed graph plus `--timestamp` override produces byte-identical report, wiki, and HTML output
+- [x] add `atlas docs report` writing `.atlas/docs/ARCHITECTURE_REPORT.md` with the coverage block, god nodes (top-degree real nodes with optional hub-percentile exclusion), cross-community surprising connections, import cycles, a community table with labels and signatures, and suggested questions
+- [x] add `atlas docs wiki` writing one `community-<slug>.md` per community plus `index.md` linking god nodes and communities, with bounded member lists using `+ N more` lines
+- [x] add `DocsExportFormat::Html` and `packages/atlas-docs/src/html.rs` rendering a single self-contained `graph.html` with inline JS, community colors, click-to-filter, a 5,000-node default cap, and an aggregated community view above the cap
+- [x] honor `max_nodes`/`max_edges` with omitted-counts reporting and pass every label through `sanitize_model_text` in the HTML renderer
+- [x] add `[hooks] refresh_docs = true` config wiring a post-commit/post-merge hook action that regenerates report, wiki, and diagrams into `.atlas/docs/`
+- [x] add determinism tests asserting a fixed graph plus `--timestamp` override produces byte-identical report, wiki, and HTML output
 
 #### Phase 12 — Benchmark
 
-- [ ] add `atlas benchmark` in `packages/atlas-cli/src/commands/benchmark.rs` running a query set (config-provided or auto-derived from top-degree real nodes) and reporting raw-file-read token estimate vs `atlas context` payload token estimate via `atlas-token-count`, plus wall time, payload bytes, and hit counts
-- [ ] add `--json` ledger output to `atlas benchmark` and keep the command offline and LLM-free
-- [ ] add an ask-seed accuracy eval to the existing retrieval bench comparing ask seeds vs FTS-only ranking over the Phase 0 fixture corpus with gold seed sets
-- [ ] add a CI-visible accuracy threshold so ask retrieval regressions fail the suite
-- [ ] update the README benchmark section with the reproducible methodology
+- [x] add `atlas benchmark` in `packages/atlas-cli/src/commands/benchmark.rs` running a query set (config-provided or auto-derived from top-degree real nodes) and reporting raw-file-read token estimate vs `atlas context` payload token estimate via `atlas-token-count`, plus wall time, payload bytes, and hit counts
+- [x] add `--json` ledger output to `atlas benchmark` and keep the command offline and LLM-free
+- [x] add an ask-seed accuracy eval to the existing retrieval bench comparing ask seeds vs FTS-only ranking over the Phase 0 fixture corpus with gold seed sets
+- [x] add a CI-visible accuracy threshold so ask retrieval regressions fail the suite
+- [x] update the README benchmark section with the reproducible methodology
 
 #### Phase 13 — Extended ingest
 
-- [ ] add `packages/atlas-parser/src/lang/sql.rs` shipped as an external profile (`[[parsers.external]] extractor = "sql"`) extracting tables/views as `Struct`, columns as `Variable` with `Contains`, foreign keys and routine reads/writes as `References` with tier `sql_table`
+- [x] add `packages/atlas-parser/src/lang/sql.rs` shipped as an external profile (`[[parsers.external]] extractor = "sql"`) extracting tables/views as `Struct`, columns as `Variable` with `Contains`, foreign keys and routine reads/writes as `References` with tier `sql_table`
 - [ ] add SQL fixture tests and record the release binary-size delta proving the default install is unchanged
 - [ ] defer live Postgres introspection explicitly with a dependency-decision note (no DB client crate added in this patch)
 - [ ] add a documented example adapter converting `scip index` output to the existing out-of-process parser-plugin JSON protocol plus a fixture test through that protocol
@@ -381,37 +381,37 @@ Rules:
 
 #### Phase 14 — Query-log feedback and file synopsis
 
-- [ ] add opt-in `[search] query_log_path` config writing JSONL records `{ts, kind, question, seeds, nodes_returned, duration_ms, truncated}` for `ask` and `query_graph` calls, off by default
-- [ ] add a test asserting no log file is written when the option is unset and that no payload bodies are recorded
-- [ ] feed successful ask seed→hit pairs into the existing experience ledger through the retrieval/update workflow
-- [ ] add a `file_synopsis` stage to the postprocess registry producing a deterministic one-sentence synopsis per file node from module docstring/leading comments, exported symbol names, top imports, and community label
-- [ ] store synopsis as `extra_json.synopsis { text, synopsis_version: 1 }` capped and sanitized
-- [ ] surface synopsis on File-node lines in `ask` output and in `get_context` file targets
-- [ ] add determinism and cap tests for the synopsis stage
+- [x] add opt-in `[search] query_log_path` config writing JSONL records `{ts, kind, question, seeds, nodes_returned, duration_ms, truncated}` for `ask` and `query_graph` calls, off by default
+- [x] add a test asserting no log file is written when the option is unset and that no payload bodies are recorded
+- [x] feed successful ask seed→hit pairs into the existing experience ledger through the retrieval/update workflow
+- [x] add a `file_synopsis` stage to the postprocess registry producing a deterministic one-sentence synopsis per file node from module docstring/leading comments, exported symbol names, top imports, and community label
+- [x] store synopsis as `extra_json.synopsis { text, synopsis_version: 1 }` capped and sanitized
+- [x] surface synopsis on File-node lines in `ask` output and in `get_context` file targets
+- [x] add determinism and cap tests for the synopsis stage
 
 #### Phase 15 — Backup-before-update safety
 
-- [ ] add `packages/atlas-store-sqlite/src/store/backup.rs` with `Store::backup_to(path) -> Result<BackupInfo { bytes, duration_ms, quick_check_ok }>` using the `rusqlite` `backup` feature (online, WAL-safe snapshot; no raw file copy)
-- [ ] enable the `backup` feature on the `rusqlite` dependency in `packages/atlas-store-sqlite/Cargo.toml`; no new dependency added
-- [ ] run `PRAGMA quick_check` on the backup copy after creation and delete the copy before aborting when the check fails
-- [ ] add an automatic pre-write backup to `build_graph` and `update_graph`: every non-dry-run run copies `worldtree.db` to `.atlas/backups/worldtree-<UTC timestamp>.db` before any graph write
-- [ ] fail closed on backup or quick-check failure with an error naming the failed step; `atlas build --no-backup` and `atlas update --no-backup` skip the backup and print that it was skipped
-- [ ] add `[maintenance] backup_before_write = "on" | "off"` (default `on`), `backup_keep = 2` (valid range 1..=2, rejecting values above 2 so at most two backups are ever kept), and `backup_watch_batches = false` config with load validation in `packages/atlas-engine/src/config`
-- [ ] add rotation pruning after each successful backup keeping the newest `backup_keep` copies (never more than 2 on disk), failing open on prune errors
-- [ ] make watch mode take one backup at start and skip per-batch backups by default, gated by `backup_watch_batches`
-- [ ] add `backup { path, bytes, duration_ms, quick_check_ok }` to build and update summaries in both text and JSON output
-- [ ] add `atlas backup` command in `packages/atlas-cli/src/commands/backup.rs` with `--db worldtree|context|session|all` (default `worldtree`) and `--keep N` clamped to at most 2
-- [ ] add backup inventory to `atlas doctor` (count, newest path, newest age) with a warning when the newest backup predates the last build
-- [ ] add `backups/` to the `.atlas/.gitignore` rules written idempotently by `atlas init` and `atlas install`
-- [ ] document manual restore in README (stop Atlas processes, copy the backup over `.atlas/worldtree.db`, run `atlas db-check`) and do not add an `atlas restore` command in this patch
-- [ ] add tests for backup-before-first-write ordering, backup failure aborting the run, quick-check failure aborting and removing the bad copy, `--no-backup` proceeding, rotation keeping at most 2 and pruning a third copy, WAL-mode backup consistency, dry-run creating no backup, and watch start-only behavior
+- [x] add `packages/atlas-store-sqlite/src/store/backup.rs` with `Store::backup_to(path) -> Result<BackupInfo { bytes, duration_ms, quick_check_ok }>` using the `rusqlite` `backup` feature (online, WAL-safe snapshot; no raw file copy)
+- [x] enable the `backup` feature on the `rusqlite` dependency in `packages/atlas-store-sqlite/Cargo.toml`; no new dependency added
+- [x] run `PRAGMA quick_check` on the backup copy after creation and delete the copy before aborting when the check fails
+- [x] add an automatic pre-write backup to `build_graph` and `update_graph`: every non-dry-run run copies `worldtree.db` to `.atlas/backups/worldtree-<UTC timestamp>.db` before any graph write
+- [x] fail closed on backup or quick-check failure with an error naming the failed step; `atlas build --no-backup` and `atlas update --no-backup` skip the backup and print that it was skipped
+- [x] add `[maintenance] backup_before_write = "on" | "off"` (default `on`), `backup_keep = 2` (valid range 1..=2, rejecting values above 2 so at most two backups are ever kept), and `backup_watch_batches = false` config with load validation in `packages/atlas-engine/src/config`
+- [x] add rotation pruning after each successful backup keeping the newest `backup_keep` copies (never more than 2 on disk), failing open on prune errors
+- [x] make watch mode take one backup at start and skip per-batch backups by default, gated by `backup_watch_batches`
+- [x] add `backup { path, bytes, duration_ms, quick_check_ok }` to build and update summaries in both text and JSON output
+- [x] add `atlas backup` command in `packages/atlas-cli/src/commands/backup.rs` with `--db worldtree|context|session|all` (default `worldtree`) and `--keep N` clamped to at most 2
+- [x] add backup inventory to `atlas doctor` (count, newest path, newest age) with a warning when the newest backup predates the last build
+- [x] add `backups/` to the `.atlas/.gitignore` rules written idempotently by `atlas init` and `atlas install`
+- [x] document manual restore in README (stop Atlas processes, copy the backup over `.atlas/worldtree.db`, run `atlas db-check`) and do not add an `atlas restore` command in this patch
+- [x] add tests for backup-before-first-write ordering, backup failure aborting the run, quick-check failure aborting and removing the bad copy, `--no-backup` proceeding, rotation keeping at most 2 and pruning a third copy, WAL-mode backup consistency, dry-run creating no backup, and watch start-only behavior
 
 #### Phase 16 — Release validation
 
-- [ ] run `cargo fmt --all -- --check`
-- [ ] run `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] run `cargo test --workspace`
-- [ ] run `cargo build --release` and record the binary-size delta against the Phase 0 baseline
+- [x] run `cargo fmt --all -- --check`
+- [x] run `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] run `cargo test --workspace`
+- [x] run `cargo build --release` and record the binary-size delta against the Phase 0 baseline
 - [ ] run a manual fixture-repo walkthrough covering ask, trace path confidence, docs report, wiki, HTML, guard nudge, MCP config ingest, and community stability across two detections
 - [ ] update `README.md`, `docs/architecture.md`, `CHANGELOG.md`, and `packages/atlas-cli/skill-data/` for every shipped surface
 - [ ] regenerate `MCP_TOOLS.md` through the existing descriptor flow and verify no hand-edited drift

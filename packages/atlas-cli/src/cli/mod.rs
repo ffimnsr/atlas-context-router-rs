@@ -22,9 +22,9 @@ pub use memoir::MemoirCommand;
 pub use overview::OverviewCommand;
 pub use skills::SkillsCommand;
 pub use subcommands::{
-    AnalyzeCommand, CommunitiesCommand, ConfigCommand, DocsCommand, FeedbackCommand, FlowsCommand,
-    HistoryCommand, InitMode, InsightsCommand, InsightsLargeFunctionMode, InstallMode,
-    MemoryCommand, RefactorCommand, RepoCommand, SessionCommand,
+    AnalyzeCommand, CommunitiesCommand, ConfigCommand, DocsCommand, DocsFormat, FeedbackCommand,
+    FlowsCommand, HistoryCommand, InitMode, InsightsCommand, InsightsLargeFunctionMode,
+    InstallMode, MemoryCommand, RefactorCommand, RepoCommand, SessionCommand,
 };
 pub use uri::UriCommand;
 

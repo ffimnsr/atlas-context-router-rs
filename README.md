@@ -218,6 +218,25 @@ Use `grep` or `rg` for raw text search. Use Atlas when caller/callee links,
 impact, review context, or MCP token budget matter more than the fastest line
 scan.
 
+### Reproducing the comparison
+
+`atlas benchmark` is the offline, reproducible version of the context row. It
+derives queries from the highest-degree real symbols (or takes repeated
+`--query` flags), builds bounded context for each, and reports raw-file token
+estimates against context payload token estimates using the shared
+`atlas-token-count` byte heuristic. No network, model, or embedding call is
+made.
+
+```bash
+atlas benchmark
+atlas --json benchmark --limit 20
+atlas benchmark --query build_graph --query tool_get_context
+```
+
+The JSON ledger records `raw_tokens`, `context_tokens`, payload bytes, hit
+counts, wall time, and the aggregate reduction percentage, so regressions can
+be compared across commits.
+
 ## Project Policy and Maintenance
 
 Repository workflow and support docs live at the root:

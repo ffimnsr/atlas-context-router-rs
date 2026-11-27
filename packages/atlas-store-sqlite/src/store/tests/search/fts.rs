@@ -411,3 +411,44 @@ fn regex_none_empty_text_returns_empty() {
 }
 
 // --- regex UDF comprehensive tests --------------------------------------
+
+#[test]
+fn fts_search_matches_rationale_only_terms() {
+    let mut store = open_in_memory();
+    let mut node = make_node(
+        NodeKind::Function,
+        "persist_graph",
+        "store.rs::fn::persist_graph",
+        "store.rs",
+        "rust",
+    );
+    node.extra_json = serde_json::json!({
+        "rationale": [
+            { "line": 2, "kind": "why", "text": "queue drained before snapshot" }
+        ]
+    });
+    store
+        .replace_file_graph_for_repo(
+            "repo_test",
+            "store.rs",
+            "h",
+            Some("rust"),
+            None,
+            &[node],
+            &[],
+        )
+        .unwrap();
+
+    let q = SearchQuery {
+        text: "drained".to_string(),
+        limit: 5,
+        ..Default::default()
+    };
+    let results = store.search(&q).unwrap();
+    assert!(
+        results
+            .iter()
+            .any(|hit| hit.node.qualified_name == "store.rs::fn::persist_graph"),
+        "rationale-only term must match the owning node: {results:?}"
+    );
+}

@@ -175,6 +175,17 @@ impl std::str::FromStr for EdgeKind {
     }
 }
 
+/// True for scaffolding nodes (`File`, `Package`, `Import`) that describe graph
+/// structure rather than source-level symbols. Every node-count figure that
+/// reports "symbols" must filter with this predicate so scaffolding never
+/// inflates totals.
+pub fn is_structural_node(node: &crate::model::Node) -> bool {
+    matches!(
+        node.kind,
+        NodeKind::File | NodeKind::Package | NodeKind::Import
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

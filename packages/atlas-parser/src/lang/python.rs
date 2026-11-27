@@ -695,6 +695,8 @@ fn node_key(node: TsNode<'_>) -> PythonNodeKey {
 // Tests
 // ---------------------------------------------------------------------------
 
+pub(crate) mod rationale;
+
 #[cfg(test)]
 mod tests {
     use super::*;

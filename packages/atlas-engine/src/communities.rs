@@ -66,6 +66,8 @@ pub struct CommunityDetectionReport {
     pub community_count: usize,
     pub min_members: usize,
     pub persisted: bool,
+    /// True when this detection reused a topology-hash partition cache entry.
+    pub partition_cache_hit: bool,
     pub communities: Vec<DetectedCommunity>,
     pub warnings: Vec<String>,
 }
@@ -90,12 +92,31 @@ pub fn detect_communities(
             community_count: 0,
             min_members: options.min_members,
             persisted: false,
+            partition_cache_hit: false,
             communities: Vec::new(),
             warnings,
         });
     }
 
-    let membership = partition_graph(&adjacency, options);
+    let cache_key = partition_cache_key(&qnames, &adjacency, options);
+    let cached = store
+        .load_community_partition(&cache_key)
+        .ok()
+        .flatten()
+        .filter(|membership| membership.len() == node_count);
+    let partition_cache_hit = cached.is_some();
+    let membership = match cached {
+        Some(membership) => membership,
+        None => {
+            let membership = partition_graph(&adjacency, options);
+            if options.persist {
+                // Cache writes are best-effort: a cache failure must never
+                // change the detected partition or fail the command.
+                let _ = store.store_community_partition(&cache_key, &membership);
+            }
+            membership
+        }
+    };
     let modularity = modularity(&adjacency, &membership, options.resolution);
     let edge_count = adjacency
         .iter()
@@ -166,9 +187,42 @@ pub fn detect_communities(
         community_count: communities.len(),
         min_members: options.min_members,
         persisted,
+        partition_cache_hit,
         communities,
         warnings,
     })
+}
+
+fn partition_cache_key(
+    qnames: &[String],
+    adjacency: &[BTreeMap<usize, f64>],
+    options: &CommunityDetectionOptions,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"atlas-community-partition-v1");
+    for qname in qnames {
+        hasher.update(qname.as_bytes());
+        hasher.update([0]);
+    }
+    for neighbours in adjacency {
+        for (index, weight) in neighbours {
+            hasher.update(index.to_le_bytes());
+            hasher.update(weight.to_bits().to_le_bytes());
+        }
+        hasher.update([1]);
+    }
+    hasher.update(options.resolution.to_bits().to_le_bytes());
+    hasher.update((options.max_levels as u64).to_le_bytes());
+    match options.exclude_hubs_percentile {
+        Some(percentile) => {
+            hasher.update([1]);
+            hasher.update(percentile.to_bits().to_le_bytes());
+        }
+        None => hasher.update([0]),
+    }
+    hasher.update(options.split_max_fraction.to_bits().to_le_bytes());
+    hasher.update(options.cohesion_split_threshold.to_bits().to_le_bytes());
+    format!("{:x}", hasher.finalize())
 }
 
 fn build_graph(
@@ -178,14 +232,7 @@ fn build_graph(
 ) -> (Vec<String>, Vec<BTreeMap<usize, f64>>) {
     let mut qnames = nodes
         .iter()
-        .filter(|node| {
-            !matches!(
-                node.kind,
-                atlas_core::NodeKind::File
-                    | atlas_core::NodeKind::Package
-                    | atlas_core::NodeKind::Import
-            )
-        })
+        .filter(|node| !atlas_core::is_structural_node(node))
         .filter(|node| !node.file_path.starts_with(".atlas/"))
         .map(|node| node.qualified_name.clone())
         .collect::<Vec<_>>();
@@ -683,20 +730,33 @@ fn uniquify_names(communities: &mut [DetectedCommunity]) {
 }
 
 fn persist_communities(store: &Store, communities: &[DetectedCommunity]) -> anyhow::Result<()> {
-    for existing in store
+    let existing = store
         .list_communities()
-        .context("cannot list communities")?
-    {
-        if existing.algorithm.as_deref() == Some(COMMUNITY_ALGORITHM) {
-            store
-                .delete_community(existing.id)
-                .context("cannot replace detected community")?;
-        }
-    }
+        .context("cannot list communities")?;
+    let reusable: BTreeMap<String, i64> = existing
+        .iter()
+        .filter(|community| community.algorithm.as_deref() == Some(COMMUNITY_ALGORITHM))
+        .map(|community| (community.name.clone(), community.id))
+        .collect();
+    let mut kept: BTreeSet<String> = BTreeSet::new();
+
     for community in communities {
-        let id = store
-            .create_community(&community.name, Some(COMMUNITY_ALGORITHM), Some(0), None)
-            .with_context(|| format!("cannot create community {}", community.name))?;
+        let id = match reusable.get(&community.name) {
+            Some(id) => {
+                for membership in store
+                    .get_community_nodes(*id)
+                    .context("cannot list community members")?
+                {
+                    store
+                        .remove_community_node(*id, &membership.node_qualified_name)
+                        .context("cannot clear community member")?;
+                }
+                *id
+            }
+            None => store
+                .create_community(&community.name, Some(COMMUNITY_ALGORITHM), Some(0), None)
+                .with_context(|| format!("cannot create community {}", community.name))?,
+        };
         store
             .set_community_signature(id, &community.member_signature)
             .context("cannot store community signature")?;
@@ -704,6 +764,17 @@ fn persist_communities(store: &Store, communities: &[DetectedCommunity]) -> anyh
             store
                 .add_community_node(id, member)
                 .context("cannot add community member")?;
+        }
+        kept.insert(community.name.clone());
+    }
+
+    for community in existing {
+        if community.algorithm.as_deref() == Some(COMMUNITY_ALGORITHM)
+            && !kept.contains(&community.name)
+        {
+            store
+                .delete_community(community.id)
+                .context("cannot delete stale community")?;
         }
     }
     Ok(())
@@ -813,6 +884,45 @@ mod tests {
 
         let first = detect_communities(&store, &CommunityDetectionOptions::default()).unwrap();
         let second = detect_communities(&store, &CommunityDetectionOptions::default()).unwrap();
+        assert!(!first.partition_cache_hit);
+        assert!(
+            second.partition_cache_hit,
+            "second detection must reuse the topology-hash partition cache"
+        );
+        let mut first_value = serde_json::to_value(&first).unwrap();
+        let mut second_value = serde_json::to_value(&second).unwrap();
+        first_value
+            .as_object_mut()
+            .unwrap()
+            .remove("partition_cache_hit");
+        second_value
+            .as_object_mut()
+            .unwrap()
+            .remove("partition_cache_hit");
+        assert_eq!(
+            first_value, second_value,
+            "cache-hit detection must be byte-identical"
+        );
+        assert_eq!(store.community_partition_cache_len().unwrap(), 1);
+        let ids_after_first: Vec<(String, i64)> = store
+            .list_communities()
+            .unwrap()
+            .into_iter()
+            .map(|community| (community.name, community.id))
+            .collect();
+        assert!(!ids_after_first.is_empty());
+        let third = detect_communities(&store, &CommunityDetectionOptions::default()).unwrap();
+        assert!(third.partition_cache_hit);
+        let ids_after_third: Vec<(String, i64)> = store
+            .list_communities()
+            .unwrap()
+            .into_iter()
+            .map(|community| (community.name, community.id))
+            .collect();
+        assert_eq!(
+            ids_after_first, ids_after_third,
+            "community ids must survive re-detection on an unchanged graph"
+        );
         let first_names: Vec<_> = first
             .communities
             .iter()
@@ -834,5 +944,62 @@ mod tests {
             "atlas-core"
         );
         assert_eq!(module_prefix("src/lib.rs"), "src");
+    }
+    #[test]
+    fn structural_nodes_are_excluded_from_partition() {
+        use atlas_core::{NodeId, NodeKind};
+        let make = |kind: NodeKind, name: &str, qn: &str, file: &str| Node {
+            id: NodeId::UNSET,
+            kind,
+            name: name.to_owned(),
+            qualified_name: qn.to_owned(),
+            file_path: file.to_owned(),
+            line_start: 1,
+            line_end: 1,
+            language: "rust".to_owned(),
+            parent_name: None,
+            params: None,
+            return_type: None,
+            modifiers: None,
+            is_test: false,
+            file_hash: "h".to_owned(),
+            extra_json: serde_json::Value::Null,
+            repo_provenance: None,
+        };
+        let nodes = vec![
+            make(NodeKind::File, "a.rs", "a.rs", "a.rs"),
+            make(NodeKind::Import, "use", "a.rs::import::use", "a.rs"),
+            make(NodeKind::Function, "a", "a.rs::fn::a", "a.rs"),
+            make(NodeKind::Function, "b", "b.rs::fn::b", "b.rs"),
+        ];
+        let edges = vec![
+            Edge {
+                id: 0,
+                kind: EdgeKind::Calls,
+                source_qn: "a.rs::fn::a".to_owned(),
+                target_qn: "b.rs::fn::b".to_owned(),
+                file_path: "a.rs".to_owned(),
+                line: Some(1),
+                confidence: 1.0,
+                confidence_tier: Some("definite".to_owned()),
+                extra_json: serde_json::Value::Null,
+                repo_provenance: None,
+            },
+            Edge {
+                id: 1,
+                kind: EdgeKind::Contains,
+                source_qn: "a.rs".to_owned(),
+                target_qn: "a.rs::import::use".to_owned(),
+                file_path: "a.rs".to_owned(),
+                line: Some(1),
+                confidence: 1.0,
+                confidence_tier: Some("definite".to_owned()),
+                extra_json: serde_json::Value::Null,
+                repo_provenance: None,
+            },
+        ];
+        let (qnames, adjacency) = build_graph(&nodes, &edges, 0.5);
+        assert_eq!(qnames, vec!["a.rs::fn::a", "b.rs::fn::b"]);
+        assert_eq!(adjacency.len(), 2);
     }
 }

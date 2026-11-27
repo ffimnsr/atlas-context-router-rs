@@ -61,6 +61,9 @@ pub struct SearchConfig {
     pub max_query_wall_time_ms: u64,
     /// HTTP embedding backend configuration used for hybrid retrieval.
     pub embedding: SearchEmbeddingConfig,
+    /// Optional JSONL query ledger path for `ask` and `query_graph` calls.
+    /// Off by default; records metadata only, never payload bodies.
+    pub query_log_path: Option<String>,
 }
 
 impl Default for SearchConfig {
@@ -79,6 +82,7 @@ impl Default for SearchConfig {
                 .wall_time_ms
                 .default_limit as u64,
             embedding: SearchEmbeddingConfig::default(),
+            query_log_path: None,
         }
     }
 }

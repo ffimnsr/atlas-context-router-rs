@@ -36,7 +36,7 @@ fn postprocess_full_after_build_reports_all_stages() {
     );
     assert_eq!(data["ok"], json!(true));
     assert_eq!(data["noop"], json!(false));
-    assert_eq!(data["stages"].as_array().map(Vec::len), Some(5));
+    assert_eq!(data["stages"].as_array().map(Vec::len), Some(6));
     assert!(
         data["stages"]
             .as_array()
@@ -128,5 +128,5 @@ fn postprocess_dry_run_surfaces_preview_mode() {
     assert_eq!(data["ok"], json!(true));
     assert_eq!(data["dry_run"], json!(true));
     assert_eq!(data["message"], json!("postprocess dry run complete"));
-    assert_eq!(data["stages"].as_array().map(Vec::len), Some(5));
+    assert_eq!(data["stages"].as_array().map(Vec::len), Some(6));
 }

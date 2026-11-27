@@ -247,8 +247,8 @@
       "check": "schema_version",
       "status": "pass",
       "ok": true,
-      "message": "graph=23/23 content=12/12 session=21/21",
-      "detail": "graph=23/23 content=12/12 session=21/21",
+      "message": "graph=26/26 content=12/12 session=21/21",
+      "detail": "graph=26/26 content=12/12 session=21/21",
       "issue_code": null,
       "details": {
         "label": "schema_version",
@@ -312,6 +312,36 @@
       "issue_code": null,
       "details": {
         "label": "parser_fingerprint",
+        "ok": true,
+        "issue_code": null,
+        "noncanonical_path_rows": null
+      }
+    },
+    {
+      "name": "parser_revisions",
+      "check": "parser_revisions",
+      "status": "pass",
+      "ok": true,
+      "message": "11 bundled language(s) at current extractor revisions",
+      "detail": "11 bundled language(s) at current extractor revisions",
+      "issue_code": null,
+      "details": {
+        "label": "parser_revisions",
+        "ok": true,
+        "issue_code": null,
+        "noncanonical_path_rows": null
+      }
+    },
+    {
+      "name": "coverage",
+      "check": "coverage",
+      "status": "pass",
+      "ok": true,
+      "message": "2/2 tracked files represented (0 unclassified)",
+      "detail": "2 tracked files",
+      "issue_code": null,
+      "details": {
+        "label": "coverage",
         "ok": true,
         "issue_code": null,
         "noncanonical_path_rows": null

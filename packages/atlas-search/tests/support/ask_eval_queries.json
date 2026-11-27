@@ -1,0 +1,33 @@
+[
+  {
+    "question": "unique widget marker",
+    "kind": "unique_label",
+    "gold": ["src/widget.rs::struct::WidgetMarker"]
+  },
+  {
+    "question": "parse config file",
+    "kind": "unique_label",
+    "gold": ["src/config.rs::fn::parse_config"]
+  },
+  {
+    "question": "Widget::render",
+    "kind": "dotted_name",
+    "gold": ["src/widget.rs::struct::Widget::method::render"]
+  },
+  {
+    "question": "health readiness check",
+    "kind": "unique_label",
+    "gold": ["src/health.rs::fn::readiness_check"]
+  },
+  {
+    "question": "render",
+    "kind": "ambiguous_name",
+    "gold": [],
+    "expect_ambiguous": true
+  },
+  {
+    "question": "guide usage citation",
+    "kind": "markdown_citation",
+    "gold": ["docs/guide.md::heading::document.usage"]
+  }
+]

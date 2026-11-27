@@ -71,6 +71,9 @@ impl ExternalExtractor {
                     .map_err(|error| anyhow::anyhow!("{error}"))?;
                 Box::new(crate::lang::bash::BashParser::new(language))
             }
+            Self::Sql => anyhow::bail!(
+                "SQL profile uses the built-in line-scanning parser and needs no grammar"
+            ),
         };
 
         Ok(Box::new(ExternalProfileParser {

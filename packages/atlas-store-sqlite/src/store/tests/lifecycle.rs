@@ -1,5 +1,6 @@
 use super::*;
 use crate::migrations::LATEST_VERSION;
+use rusqlite::params;
 
 // --- existing foundation tests -------------------------------------------
 
@@ -291,15 +292,33 @@ fn migration_019_preserves_nodes_and_fts_rows_on_upgrade() {
         "src/lib.rs",
         "rust",
     );
+    // Seed rows at schema v18 with raw SQL: the live mutation path targets the
+    // current schema and cannot insert into an older nodes table.
     store
-        .replace_file_graph_for_repo(
-            "repo_a",
-            "src/lib.rs",
-            "h1",
-            Some("rust"),
-            None,
-            &[node],
-            &[],
+        .conn
+        .execute(
+            "INSERT INTO nodes
+                 (kind, name, qualified_name, file_path, line_start, line_end,
+                  language, parent_name, params, return_type, modifiers,
+                  is_test, file_hash, extra_json, source_repo_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            params![
+                node.kind.as_str(),
+                node.name,
+                node.qualified_name,
+                node.file_path,
+                node.line_start,
+                node.line_end,
+                node.language,
+                node.parent_name,
+                node.params,
+                node.return_type,
+                node.modifiers,
+                node.is_test as i32,
+                node.file_hash,
+                serde_json::Value::Null.to_string(),
+                "repo_a",
+            ],
         )
         .unwrap();
 

@@ -198,6 +198,9 @@ fn schema_fixture(version: i32) -> &'static str {
         21 => include_str!("../../migrations/schema_versions/021.sql"),
         22 => include_str!("../../migrations/schema_versions/022.sql"),
         23 => include_str!("../../migrations/schema_versions/023.sql"),
+        24 => include_str!("../../migrations/schema_versions/024.sql"),
+        25 => include_str!("../../migrations/schema_versions/025.sql"),
+        26 => include_str!("../../migrations/schema_versions/026.sql"),
         _ => panic!("missing schema fixture for version {version}"),
     }
 }

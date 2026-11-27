@@ -467,6 +467,33 @@ pub fn parser_fingerprint_check(
     }
 }
 
+/// Report bundled extractor revisions and how many files will re-extract on
+/// the next incremental pass because a per-language key changed.
+pub fn parser_revision_check(store: &Store, source_repo_id: &str) -> DoctorCheck {
+    let revisions = crate::parser_fingerprint::language_revisions();
+    let expected: std::collections::HashMap<String, String> = revisions
+        .iter()
+        .filter_map(|(language, _)| {
+            crate::parser_fingerprint::language_cache_key(language)
+                .map(|key| ((*language).to_owned(), key))
+        })
+        .collect();
+    let detail = match store.count_parser_key_drift(source_repo_id, &expected) {
+        Ok(0) => format!(
+            "{} bundled language(s) at current extractor revisions",
+            revisions.len()
+        ),
+        Ok(drift) => format!(
+            "{drift} file(s) will re-extract on the next update: bundled extractor revision changed"
+        ),
+        Err(error) => format!(
+            "{} bundled language(s); drift unknown: {error}",
+            revisions.len()
+        ),
+    };
+    DoctorCheck::pass("parser_revisions", detail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

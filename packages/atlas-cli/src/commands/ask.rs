@@ -95,7 +95,27 @@ pub fn run_ask(cli: &Cli) -> Result<u8> {
         eprintln!("Warning: {warning}");
     }
 
+    let query_started = std::time::Instant::now();
     let result = ask(&store, &options).context("ask failed")?;
+    let query_config =
+        atlas_engine::Config::load(&atlas_engine::paths::atlas_dir(&repo)).unwrap_or_default();
+    let seed_names: Vec<String> = result
+        .seeds
+        .iter()
+        .map(|seed| seed.qualified_name.clone())
+        .collect();
+    atlas_engine::query_log::record(
+        &query_config,
+        &atlas_engine::query_log::QueryLogEntry {
+            ts: atlas_core::format_rfc3339(atlas_core::now_utc()),
+            kind: "ask",
+            question: &options.question,
+            seeds: &seed_names,
+            nodes_returned: result.nodes.len(),
+            duration_ms: query_started.elapsed().as_millis(),
+            truncated: result.truncated,
+        },
+    );
     if cli.json {
         print_json("ask", serde_json::to_value(&result)?)?;
     } else {

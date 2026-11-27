@@ -394,14 +394,21 @@ pub fn run_doctor(cli: &Cli) -> Result<()> {
     match atlas_store_sqlite::newest_backup(&backup_dir) {
         Some((path, age_secs)) => {
             let count = atlas_store_sqlite::list_backups(&backup_dir).len();
-            checks.push(CheckResult::pass(
-                "backup_inventory",
+            let predates_build = backup_predates_last_build(&path, &db_path_str, &repo);
+            let detail = if predates_build {
+                format!(
+                    "{count} backup(s); newest {} ({}s old); WARNING: newest backup predates the last build",
+                    path.display(),
+                    age_secs
+                )
+            } else {
                 format!(
                     "{count} backup(s); newest {} ({}s old)",
                     path.display(),
                     age_secs
-                ),
-            ));
+                )
+            };
+            checks.push(CheckResult::pass("backup_inventory", detail));
         }
         None => checks.push(CheckResult::pass(
             "backup_inventory",
@@ -633,6 +640,22 @@ pub fn run_doctor(cli: &Cli) -> Result<()> {
             issue_code: check.issue_code,
             noncanonical_path_rows: check.details.noncanonical_path_rows,
         });
+        let revision_check = atlas_engine::doctor::parser_revision_check(&store, &source_repo_id);
+        checks.push(CheckResult {
+            name: revision_check.name,
+            ok: revision_check.ok,
+            detail: revision_check.message,
+            issue_code: revision_check.issue_code,
+            noncanonical_path_rows: revision_check.details.noncanonical_path_rows,
+        });
+        let coverage = atlas_engine::coverage::measure_repo_coverage(
+            Utf8Path::new(&repo),
+            &store,
+            &source_repo_id,
+            external_parsers,
+        )
+        .unwrap_or_default();
+        checks.push(CheckResult::pass("coverage", coverage.verdict()));
     }
 
     let all_ok = checks.iter().all(|c| c.ok);
@@ -994,3 +1017,29 @@ pub fn run_db_check(cli: &Cli) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// True when the newest worldtree backup is older than the last successful
+/// graph build, meaning a restore would silently roll the graph back.
+fn backup_predates_last_build(backup: &std::path::Path, db_path: &str, repo: &str) -> bool {
+    let Ok(store) = Store::open(db_path) else {
+        return false;
+    };
+    let Ok(Some(built_ms)) = store.last_built_at_ms(repo) else {
+        return false;
+    };
+    let Ok(metadata) = std::fs::metadata(backup) else {
+        return false;
+    };
+    let Ok(modified) = metadata.modified() else {
+        return false;
+    };
+    let Ok(age) = modified.elapsed() else {
+        return false;
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
+    let modified_ms = now_ms - age.as_millis() as i64;
+    modified_ms < built_ms
+}

@@ -4,6 +4,11 @@
 use atlas_parser::{ExternalParserConfig, ParserRegistry};
 use sha2::{Digest, Sha256};
 
+/// Per-language cache key `(language, EXTRACTOR_REVISION, grammar ABI)`.
+pub use atlas_parser::language_cache_key;
+/// Current extractor revision for every bundled language.
+pub use atlas_parser::language_revisions;
+
 /// Bump when parser extraction behavior changes without a config shape change.
 pub const PARSER_FINGERPRINT_REVISION: u32 = 1;
 

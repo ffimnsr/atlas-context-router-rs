@@ -65,6 +65,7 @@ pub(crate) fn build_node_metrics(
     snapshot
         .nodes
         .iter()
+        .filter(|node| !atlas_core::is_structural_node(node))
         .map(|node| {
             let module_id = module_id_for_file(
                 &node.file_path,

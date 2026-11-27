@@ -1,5 +1,6 @@
 mod ask;
 mod backup_cmd;
+mod benchmark;
 mod changes;
 mod content;
 mod context_cmd;
@@ -39,6 +40,7 @@ mod wake_up;
 
 pub use ask::run_ask;
 pub use backup_cmd::run_backup;
+pub use benchmark::run_benchmark;
 pub use changes::{run_detect_changes, run_explain_change, run_impact, run_review_context};
 pub use content::run_content;
 pub use context_cmd::{run_context, run_shell};

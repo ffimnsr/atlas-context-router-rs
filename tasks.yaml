@@ -58,6 +58,10 @@ tasks:
     commands:
       - bash scripts/bench-json-harness.sh
     description: Run criterion benches with cargo JSON output and capture comparable artifacts.
+  bench-atlas:
+    commands:
+      - python3 benchmarks/benchmark.py run --suite all
+    description: Run external benchmark suites, skipping suites lacking prerequisites.
   coverage:
     commands:
       - cargo llvm-cov --workspace --locked --lcov --output-path target/llvm-cov/lcov.info --html --output-dir target/llvm-cov/html

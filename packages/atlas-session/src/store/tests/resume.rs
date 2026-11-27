@@ -555,3 +555,58 @@ fn resume_sorts_and_dedupes_classified_failures() {
         ]
     );
 }
+
+#[test]
+fn decision_links_roundtrip_and_surface_in_search_hits() {
+    let (_dir, mut store) = open_store(64, 8192);
+    let session_id = session_id();
+    seed_session(&mut store, &session_id);
+
+    store
+        .append_event(NewSessionEvent {
+            session_id: session_id.clone(),
+            event_type: SessionEventType::Decision,
+            priority: 4,
+            payload: serde_json::json!({
+                "summary": "roundtrip links decision",
+                "rationale": "prove symbol links survive a store roundtrip",
+                "related_symbols": ["crate::lib::compute"],
+            }),
+            created_at: None,
+        })
+        .unwrap();
+
+    let decision_id = store
+        .latest_decision_id(session_id.as_str())
+        .unwrap()
+        .expect("decision event must persist a decision row");
+    store
+        .replace_decision_symbol_links(
+            &decision_id,
+            &[
+                "crate::lib::compute".to_owned(),
+                "crate::lib::resolve".to_owned(),
+            ],
+        )
+        .unwrap();
+
+    let hits = store
+        .search_decisions(
+            "/repo",
+            "roundtrip links decision",
+            Some(session_id.as_str()),
+            10,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        hits[0].linked_symbols,
+        vec!["crate::lib::compute", "crate::lib::resolve"]
+    );
+
+    let adjacent = store
+        .decisions_for_symbol("/repo", "crate::lib::resolve", 5)
+        .unwrap();
+    assert_eq!(adjacent.len(), 1);
+    assert_eq!(adjacent[0].decision_id, decision_id);
+}

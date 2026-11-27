@@ -7,6 +7,7 @@ use crate::traits::{LangParser, ParseContext};
 mod calls;
 mod declarations;
 mod facts;
+pub(crate) mod rationale;
 
 /// Bump when Go extraction rules change; reason: initial revision.
 pub const EXTRACTOR_REVISION: u32 = 1;

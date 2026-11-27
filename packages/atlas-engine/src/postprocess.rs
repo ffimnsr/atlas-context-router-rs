@@ -16,6 +16,9 @@ pub const POSTPROCESS_STAGE_COMMUNITIES: &str = "communities";
 pub const POSTPROCESS_STAGE_ARCHITECTURE_METRICS: &str = "architecture_metrics";
 pub const POSTPROCESS_STAGE_QUERY_HINTS: &str = "query_hints";
 pub const POSTPROCESS_STAGE_LARGE_FUNCTION_SUMMARIES: &str = "large_function_summaries";
+pub const POSTPROCESS_STAGE_FILE_SYNOPSIS: &str = "file_synopsis";
+
+mod synopsis;
 
 const LARGE_FUNCTION_MIN_LINES: usize = 40;
 const LARGE_FUNCTION_LIMIT: usize = 25;
@@ -45,6 +48,7 @@ pub fn supported_postprocess_stages() -> Vec<String> {
         POSTPROCESS_STAGE_ARCHITECTURE_METRICS.to_string(),
         POSTPROCESS_STAGE_QUERY_HINTS.to_string(),
         POSTPROCESS_STAGE_LARGE_FUNCTION_SUMMARIES.to_string(),
+        POSTPROCESS_STAGE_FILE_SYNOPSIS.to_string(),
     ]
 }
 
@@ -497,6 +501,12 @@ pub fn postprocess_graph(
 
     let mut stages = Vec::new();
     let run_started = Instant::now();
+    let source_repo_id = store
+        .get_build_status(repo_root.as_str())
+        .ok()
+        .flatten()
+        .map(|status| status.source_repo_id)
+        .unwrap_or_else(|| stable_repo_id(repo_root));
     for stage in selected_stages {
         let stage_result = match stage.as_str() {
             POSTPROCESS_STAGE_FLOWS => build_membership_stage(
@@ -597,6 +607,14 @@ pub fn postprocess_graph(
             POSTPROCESS_STAGE_LARGE_FUNCTION_SUMMARIES => {
                 build_large_function_stage(&store, mode, &stats, &changed_files)
             }
+            POSTPROCESS_STAGE_FILE_SYNOPSIS => synopsis::build_file_synopsis_stage(
+                &store,
+                repo_root,
+                &source_repo_id,
+                mode,
+                &stats,
+                &changed_files,
+            ),
             _ => unreachable!(),
         };
 

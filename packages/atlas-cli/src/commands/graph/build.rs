@@ -282,6 +282,9 @@ pub fn run_build(cli: &Cli) -> Result<()> {
                     "edges_inserted": summary.edges_inserted,
                     "mention_resolved": summary.mention_resolved,
                     "mention_ambiguous": summary.mention_ambiguous,
+                    "files_scanned": summary.files_scanned,
+                    "files_represented": summary.files_represented,
+                    "unclassified_top_extensions": summary.unclassified_top_extensions,
                     "backup": summary.backup,
                     "warnings": summary.warnings,
                     "budget": summary.budget,
@@ -346,6 +349,20 @@ pub fn run_build(cli: &Cli) -> Result<()> {
             print_summary_value("Edges inserted", summary.edges_inserted);
             print_summary_value("Doc mentions", summary.mention_resolved);
             print_summary_value("Mention ambiguity", summary.mention_ambiguous);
+            print_summary_value(
+                "Coverage",
+                format!(
+                    "{}/{} tracked files represented; unparsed: {}",
+                    summary.files_represented,
+                    summary.files_scanned,
+                    summary
+                        .unclassified_top_extensions
+                        .iter()
+                        .map(|(extension, count)| format!("{extension}={count}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
             if let Some(backup) = &summary.backup {
                 print_summary_value("Backup", &backup.path);
             }

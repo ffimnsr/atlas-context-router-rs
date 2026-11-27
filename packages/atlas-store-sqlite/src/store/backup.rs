@@ -34,6 +34,24 @@ impl super::Store {
 }
 
 fn backup_connection(source: &rusqlite::Connection, destination: &str) -> Result<BackupInfo> {
+    backup_connection_with(source, destination, verify_quick_check)
+}
+
+fn verify_quick_check(target: &rusqlite::Connection) -> Result<()> {
+    let quick_check: String = target
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .context("cannot run quick_check on backup copy")?;
+    if quick_check != "ok" {
+        anyhow::bail!("backup quick_check failed: {quick_check}");
+    }
+    Ok(())
+}
+
+fn backup_connection_with(
+    source: &rusqlite::Connection,
+    destination: &str,
+    verify: fn(&rusqlite::Connection) -> Result<()>,
+) -> Result<BackupInfo> {
     let started = Instant::now();
     let destination_path = Path::new(destination);
     if let Some(parent) = destination_path.parent() {
@@ -53,17 +71,17 @@ fn backup_connection(source: &rusqlite::Connection, destination: &str) -> Result
     {
         let backup = rusqlite::backup::Backup::new(source, &mut target)
             .context("cannot start online backup")?;
+        // Copy large page batches with no inter-batch sleep. The previous
+        // 5-page/50 ms throttle limited throughput to ~400 KiB/s and turned a
+        // 257 MiB graph backup into a 10+ minute pre-build stall.
         backup
-            .run_to_completion(5, Duration::from_millis(50), None)
+            .run_to_completion(4_096, Duration::ZERO, None)
             .context("online backup failed")?;
     }
-    let quick_check: String = target
-        .query_row("PRAGMA quick_check", [], |row| row.get(0))
-        .context("cannot run quick_check on backup copy")?;
-    if quick_check != "ok" {
+    if let Err(error) = verify(&target) {
         drop(target);
         let _ = std::fs::remove_file(destination_path);
-        anyhow::bail!("backup quick_check failed: {quick_check}");
+        return Err(error);
     }
     let bytes = std::fs::metadata(destination_path)
         .with_context(|| format!("cannot stat backup {}", destination_path.display()))?
@@ -209,6 +227,22 @@ mod tests {
         assert!(info.quick_check_ok);
         let copy = super::super::Store::open(backup_path.to_str().unwrap()).unwrap();
         assert!(copy.file_hash("src/wal.rs").unwrap().is_some());
+    }
+
+    #[test]
+    fn failed_post_copy_check_removes_bad_backup() {
+        let store = store_with_data();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.db");
+        let error = backup_connection_with(&store.conn, path.to_str().unwrap(), |_| {
+            anyhow::bail!("forced post-copy verification failure")
+        })
+        .expect_err("verification failure must abort");
+        assert!(format!("{error:#}").contains("verification"));
+        assert!(
+            !path.exists(),
+            "failed backup copy must be deleted before returning"
+        );
     }
 
     #[test]

@@ -387,6 +387,9 @@ pub struct DecisionSearchHit {
     pub decision: DecisionRecord,
     pub relevance_score: f32,
     pub matched_terms: Vec<String>,
+    /// Qualified names linked through `decision_symbol_links`.
+    #[serde(default)]
+    pub linked_symbols: Vec<String>,
 }
 
 /// A frequently-accessed symbol or file aggregated across all sessions.

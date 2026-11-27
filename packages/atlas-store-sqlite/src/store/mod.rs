@@ -3,6 +3,7 @@ use rusqlite::Connection;
 mod ask;
 mod backup;
 mod build_state;
+mod community_cache;
 mod context;
 mod directory_trie;
 mod evidence;

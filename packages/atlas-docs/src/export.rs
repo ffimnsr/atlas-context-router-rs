@@ -21,6 +21,8 @@ pub enum DocsExportFormat {
     Mermaid,
     /// Graphviz `digraph` source.
     Dot,
+    /// Self-contained interactive HTML page.
+    Html,
 }
 
 impl DocsExportFormat {
@@ -28,6 +30,7 @@ impl DocsExportFormat {
         match self {
             Self::Mermaid => "mermaid",
             Self::Dot => "dot",
+            Self::Html => "html",
         }
     }
 }
@@ -135,10 +138,13 @@ pub fn export_diagram(view: &DocsView<'_>, request: &ExportRequest) -> Result<Ex
             omitted_nodes,
             omitted_edges,
         ),
+        DocsExportFormat::Html => {
+            crate::html::render_html(view, &[], request.max_nodes, request.max_edges)
+        }
     };
 
     Ok(ExportResult {
-        content,
+        content: atlas_core::sanitize_model_text(&content, 8 * 1024 * 1024),
         node_count: labels.len(),
         edge_count: kept_edges,
         omitted_nodes,

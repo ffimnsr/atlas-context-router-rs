@@ -834,6 +834,17 @@ pub enum Command {
         subcommand: CommunitiesCommand,
     },
 
+    /// Compare raw file reads against bounded `atlas context` payloads.
+    Benchmark {
+        /// Maximum number of queries to run.
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+
+        /// Explicit query (repeatable). Defaults to the highest-degree symbols.
+        #[arg(long = "query")]
+        queries: Vec<String>,
+    },
+
     /// Refresh derived graph analytics without reparsing source files.
     #[command(name = "postprocess")]
     Postprocess {

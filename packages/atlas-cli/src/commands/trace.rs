@@ -343,6 +343,9 @@ fn render_path_text(
                     }
                 );
             }
+            for warning in &result.warnings {
+                let _ = writeln!(out, "Warning: {warning}");
+            }
         }
         None => {
             let _ = write!(

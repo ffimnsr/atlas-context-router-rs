@@ -120,6 +120,9 @@ pub struct UpdateSummary {
     pub call_target_reconcile_failures: usize,
     pub mention_resolved: usize,
     pub mention_ambiguous: usize,
+    pub files_scanned: usize,
+    pub files_represented: usize,
+    pub unclassified_top_extensions: Vec<(String, usize)>,
     pub nodes_updated: usize,
     pub edges_updated: usize,
     pub warnings: Vec<String>,
@@ -743,6 +746,13 @@ pub fn update_graph(
         ));
     }
 
+    let coverage = crate::coverage::measure_repo_coverage(
+        repo_root,
+        &store,
+        &source_repo_id,
+        &opts.external_parsers,
+    )
+    .unwrap_or_default();
     let summary = UpdateSummary {
         deleted: deleted_count,
         renamed: renamed_count,
@@ -753,6 +763,9 @@ pub fn update_graph(
         call_target_reconcile_failures,
         mention_resolved,
         mention_ambiguous,
+        files_scanned: coverage.files_scanned,
+        files_represented: coverage.files_represented,
+        unclassified_top_extensions: coverage.unclassified_top_extensions,
         nodes_updated: total_nodes,
         edges_updated: total_edges,
         warnings,

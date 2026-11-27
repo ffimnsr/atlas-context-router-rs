@@ -18,6 +18,9 @@
   "edges_inserted": 8,
   "mention_resolved": 0,
   "mention_ambiguous": 0,
+  "files_scanned": 2,
+  "files_represented": 0,
+  "unclassified_top_extensions": [],
   "backup": null,
   "warnings": [],
   "budget": {

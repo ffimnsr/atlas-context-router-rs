@@ -146,6 +146,10 @@ impl Config {
                     "max_query_wall_time_ms",
                     active.search.max_query_wall_time_ms.to_string(),
                 ),
+                (
+                    "query_log_path",
+                    render_optional_string(active.search.query_log_path.as_deref()),
+                ),
             ],
             active_mode,
         ));

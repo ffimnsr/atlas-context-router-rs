@@ -27,6 +27,7 @@ struct StatusPayloadContext<'a> {
     staged: bool,
     changes: &'a [ChangedFile],
     store: Option<&'a Store>,
+    coverage: &'a atlas_engine::coverage::CoverageSummary,
 }
 
 struct StatusDiagnostics {
@@ -330,6 +331,7 @@ fn status_payload(ctx: StatusPayloadContext<'_>) -> serde_json::Value {
             "edges_written": bs.edges_written,
             "budget_stop_reason": bs.budget_stop_reason,
             "last_built_at": bs.last_built_at,
+            "built_at_commit": bs.built_at_commit,
             "last_error": bs.last_error,
             "recovery_mode": bs.recovery_mode,
             "quarantine_path": bs.quarantine_path,
@@ -404,6 +406,7 @@ fn status_payload(ctx: StatusPayloadContext<'_>) -> serde_json::Value {
         "nodes_by_kind": ctx.stats.nodes_by_kind,
         "languages": ctx.stats.languages,
         "last_indexed_at": ctx.stats.last_indexed_at,
+        "coverage": ctx.coverage,
         "graph_built": diagnostics.graph_built,
         "build_state": diagnostics.build_state,
         "build_last_error": diagnostics.build_last_error,
@@ -521,6 +524,13 @@ pub fn run_status(cli: &Cli) -> Result<()> {
     };
     let source_repo_id = stable_repo_id(repo_root);
     let stats = public_graph_stats(&store, &source_repo_id).context("cannot read stats")?;
+    let coverage = atlas_engine::coverage::measure_repo_coverage(
+        repo_root,
+        &store,
+        &source_repo_id,
+        &config.parsers.external,
+    )
+    .unwrap_or_default();
     let changes = changed_files(repo_root, &detect_changes_target(&base, staged))
         .context("cannot detect changed files")?;
 
@@ -536,6 +546,7 @@ pub fn run_status(cli: &Cli) -> Result<()> {
                 staged,
                 changes: &changes,
                 store: Some(&store),
+                coverage: &coverage,
             }),
         )?;
     } else {
@@ -549,6 +560,16 @@ pub fn run_status(cli: &Cli) -> Result<()> {
             config.mcp_tool_timeout_ms_by_tool().len()
         );
         println!("Files     : {}", stats.file_count);
+        println!("Coverage  : {}", coverage.verdict());
+        if !coverage.unclassified_top_extensions.is_empty() {
+            let top = coverage
+                .unclassified_top_extensions
+                .iter()
+                .map(|(extension, count)| format!("{extension}={count}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("Unparsed  : {top}");
+        }
         println!("Nodes     : {}", stats.node_count);
         println!("Edges     : {}", stats.edge_count);
         if let Some(mix) = store
@@ -600,6 +621,15 @@ pub fn run_status(cli: &Cli) -> Result<()> {
                 atlas_store_sqlite::GraphBuildState::BuildFailed => "build_failed",
             };
             println!("Build state : {state_str}");
+            if let Some(commit) = &bs.built_at_commit {
+                let head = atlas_repo::head_ref(Utf8Path::new(&repo));
+                let hint = match head.as_deref() {
+                    Some(head) if head == commit => "current HEAD".to_owned(),
+                    Some(head) => format!("HEAD is {head}; run `atlas update` to catch up"),
+                    None => "HEAD unavailable".to_owned(),
+                };
+                println!("Built at    : {commit} ({hint})");
+            }
             if let Some(err) = &bs.last_error {
                 println!("Build error : {err}");
             }
