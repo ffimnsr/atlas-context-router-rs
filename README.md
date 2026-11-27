@@ -259,6 +259,11 @@ LongMemEval-S reference run (n=50, seed 42, session-granularity lexical
 recall): session recall@10 **0.919**, session hit rate@10 **0.980**. Graphify's
 published 76% LongMemEval-S row is QA accuracy, not retrieval recall.
 
+PersonaMem 32k reference run (589 four-option questions, session-document
+lexical recall): recall@10 **0.641**, retrieval hit rate@10 **1.000**. MCQ
+accuracy was skipped without an answer model; ICM's published 81.7% is MCQ
+accuracy with full history in context, not recall@k.
+
 QA accuracy was not graded because no reader/judge model was configured;
 pass `--with-qa` plus an OpenAI-compatible endpoint to produce that row.
 

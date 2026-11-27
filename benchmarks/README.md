@@ -17,6 +17,7 @@ cd <repo root>
 # 1. fetch datasets (downloaded into benchmarks/datasets/, gitignored)
 python3 benchmarks/benchmark.py datasets --dataset locomo
 python3 benchmarks/benchmark.py datasets --dataset longmemeval_s
+python3 benchmarks/benchmark.py datasets --dataset personamem_32k
 
 # 2. deterministic suites (no LLM, no API keys)
 python3 benchmarks/benchmark.py run --suite locomo --n 300
@@ -107,12 +108,43 @@ Ledger: `benchmarks/results/run-20261127T072833Z/`.
 > with the published graphify row; point the spec at the cleaned file to
 > compare against the newer split.
 
+## Reference run: PersonaMem 32k (2026-11-27)
+
+Official MIT dataset, 37 personas, 195 session documents, 6,462 turns, 589
+four-option questions. One memory row per session document, topic per
+persona; retrieval query is the persona name plus the user message without
+the options, matching the upstream PersonaMem adapter.
+
+```bash
+python3 benchmarks/benchmark.py \
+    --atlas target/release/atlas --work /dev/shm/atlas-personamem-work \
+    run --suite personamem --n 0 --topk 10 --seed 42
+```
+
+| Metric | Value |
+| --- | --- |
+| session-document recall@10 | 0.6409 |
+| retrieval hit rate@10 (any gold session) | 1.0000 |
+| ingest | 195 docs, 6,462 turns, 7 s (MCP) |
+| questions | 589 |
+| MCQ accuracy | skipped, no answer model configured |
+
+This is **retrieval evidence, not the published MCQ accuracy**. PersonaMem's
+headline metric is four-choice answer accuracy over the persona's full session
+history. The suite's MCQ mode (`--with-qa`) uses that full history, matching
+the AMB/ICM protocol; the recall@10 row above is a separate lexical measure
+because Atlas returns only matching sessions. ICM's published 81.7% and the
+AMB hybrid baseline's 84.4% are MCQ accuracy with full history in context,
+not recall@k.
+Ledger: `benchmarks/results/run-20261127T074427Z/`.
+
 ## Suites and what they scrutinize
 
 | Suite | Mirrors | Metrics | LLM needed |
 | --- | --- | --- | --- |
 | `locomo` | graphify LOCOMO rows; OpenViking RAG LOCOMO | recall@10; QA coverage accuracy; token-F1 | only for QA |
 | `longmemeval` | graphify LongMemEval-S row | session recall@k + hit rate; QA accuracy (judge) | only for QA |
+| `personamem` | ICM/Hindsight AMB PersonaMem 32k | session-document recall@k; MCQ letter accuracy | only for MCQ accuracy |
 | `crosstool` | graphify ERPNext cross-tool (n=6) | key-fact coverage `(covered + 0.5*partial)/total`; grep baseline; optional MCP agent mode | only agent mode |
 | `codegraph` | codegraph-bench B1 | edge precision/recall/F1 per relation (calls, imports, imports_from, heritage) + micro | no |
 | `rag` | OpenViking RAG (Qasper, FinanceBench) | retrieval latency; token-F1; judge accuracy 0-4 normalized | only for QA |
@@ -154,6 +186,7 @@ Same rules as graphify's harness, kept so numbers stay auditable:
 | --- | --- | --- |
 | LOCOMO | snap-research/LOCOMO | `datasets/locomo/locomo10.json` |
 | LongMemEval-S | HF xiaowu0162/longmemeval | `datasets/longmemeval_s/LongMemEval_S.json` |
+| PersonaMem 32k | HF bowen-upenn/PersonaMem (MIT) | `datasets/personamem_32k/{questions_32k.csv,shared_contexts_32k.jsonl}` |
 | Qasper | allenai/qasper (S3 zip) | `datasets/qasper/qasper-train-dev.json` |
 | FinanceBench | patronus-ai/financebench | `datasets/financebench/financebench_open_source.jsonl` |
 

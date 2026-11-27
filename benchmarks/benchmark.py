@@ -70,7 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="all (default) or " + "|".join(sorted(SUITES)))
     run_parser.add_argument("--n", type=int, default=None,
                             help="question/item cap (omit = suite default; "
-                                 "0 = all; locomo default 300, longmemeval 50)")
+                                 "0 = all; locomo 300, longmemeval 50, "
+                                 "personamem all)")
     run_parser.add_argument("--topk", type=int, default=10)
     run_parser.add_argument("--seed", type=int, default=42)
     run_parser.add_argument("--timeout", type=int, default=900,
@@ -95,6 +96,11 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--longmemeval-ingest-surface", default="mcp",
                             choices=["mcp", "cli"],
                             help="LongMemEval memory ingest surface "
+                                 "(default: persistent MCP session)")
+    # personamem
+    run_parser.add_argument("--personamem-ingest-surface", default="mcp",
+                            choices=["mcp", "cli"],
+                            help="PersonaMem memory ingest surface "
                                  "(default: persistent MCP session)")
     # crosstool
     run_parser.add_argument("--crosstool-repo", default="")
@@ -162,7 +168,7 @@ def context_from_args(args: argparse.Namespace) -> dict[str, Any]:
                 "exclude_tests", "skip_build", "export_atlas_edges",
                 "rag_dataset", "max_docs", "perf_repo", "perf_source_repo",
                 "perf_queries", "mcp_latency", "locomo_ingest_surface",
-                "longmemeval_ingest_surface"):
+                "longmemeval_ingest_surface", "personamem_ingest_surface"):
         ctx[key] = getattr(args, key)
 
     if args.with_qa:
@@ -187,8 +193,8 @@ def _api_key_from_env() -> str:
 def resolve_suites(name: str) -> list[str]:
     if name == "all":
         # Deterministic order; `all` runs what prerequisites allow.
-        return ["locomo", "longmemeval", "crosstool", "codegraph", "rag",
-                "perf"]
+        return ["locomo", "longmemeval", "personamem", "crosstool",
+                "codegraph", "rag", "perf"]
     if name not in SUITES:
         raise SystemExit(f"unknown suite: {name}")
     return [name]
@@ -198,6 +204,8 @@ def suite_available(name: str, ctx: dict[str, Any]) -> tuple[bool, str]:
     if name == "locomo":
         return True, ""
     if name == "longmemeval":
+        return True, ""
+    if name == "personamem":
         return True, ""
     if name == "crosstool":
         return True, ""
@@ -248,6 +256,16 @@ def _headline(name: str, report: dict[str, Any]) -> str:
                 f"  hit_rate={report.get('session_hit_rate_at_k', 0):.3f}")
         if qa.get("graded"):
             line += f"  qa_accuracy={qa['accuracy']:.3f}"
+        else:
+            line += "  qa=skipped"
+        return line
+    if name == "personamem":
+        qa = report.get("qa", {})
+        line = (f"retrieval_recall@{report.get('topk', 10)}="
+                f"{report.get('retrieval_recall_at_k_mean', 0):.3f}"
+                f"  hit_rate={report.get('retrieval_hit_rate_at_k', 0):.3f}")
+        if qa.get("graded"):
+            line += f"  mcq_accuracy={qa['accuracy']:.3f}"
         else:
             line += "  qa=skipped"
         return line
@@ -302,6 +320,12 @@ def _describe_ctx(name: str, ctx: dict[str, Any]) -> str:
         return (f"dataset={ctx.get('rag_dataset')}"
                 f" topk={ctx.get('topk')}"
                 f" qa={'on' if ctx.get('with_qa') else 'off'}")
+    if name == "personamem":
+        n = ctx.get("n")
+        return (f"n={'all' if not n else n}"
+                f" topk={ctx.get('topk')} seed={ctx.get('seed')}"
+                f" qa={'on' if ctx.get('with_qa') else 'off'}"
+                f" surface={ctx.get('personamem_ingest_surface', 'mcp')}")
     if name == "perf":
         return (f"repo={ctx.get('perf_repo') or ctx.get('perf_source_repo')}"
                 f" queries={ctx.get('perf_queries')}")
@@ -372,6 +396,7 @@ def _headline_metrics(report: dict[str, Any]) -> dict[str, Any]:
         return {"skipped": report["skipped"]}
     for key in ("recall_at_k_mean", "needle_recall_at_k",
                 "session_recall_at_k_mean", "session_hit_rate_at_k",
+                "retrieval_recall_at_k_mean", "retrieval_hit_rate_at_k",
                 "key_fact_coverage", "baseline_grep_coverage",
                 "retrieval_latency", "build", "incremental"):
         if key in report:

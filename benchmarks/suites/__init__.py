@@ -9,6 +9,7 @@ SuiteFn = Callable[[dict[str, Any]], dict[str, Any]]
 SUITES: dict[str, str] = {
     "locomo": "suites.locomo",
     "longmemeval": "suites.longmemeval",
+    "personamem": "suites.personamem",
     "crosstool": "suites.crosstool",
     "codegraph": "suites.codegraph",
     "rag": "suites.rag",

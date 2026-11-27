@@ -32,6 +32,7 @@ class DatasetSpec:
     urls: tuple[str, ...]
     relative: str          # file produced inside datasets/<name>/
     manual_hint: str
+    extra: tuple[tuple[str, str], ...] = ()   # (url, relative) companions
 
 
 SPECS: dict[str, DatasetSpec] = {
@@ -84,6 +85,22 @@ SPECS: dict[str, DatasetSpec] = {
             "financebench_open_source.jsonl into datasets/financebench/"
         ),
     ),
+    "personamem_32k": DatasetSpec(
+        name="personamem_32k",
+        urls=(
+            "https://huggingface.co/datasets/bowen-upenn/PersonaMem/resolve/main/questions_32k.csv",
+        ),
+        relative="questions_32k.csv",
+        extra=((
+            "https://huggingface.co/datasets/bowen-upenn/PersonaMem/resolve/main/shared_contexts_32k.jsonl",
+            "shared_contexts_32k.jsonl",
+        ),),
+        manual_hint=(
+            "Download questions_32k.csv and shared_contexts_32k.jsonl from "
+            "https://huggingface.co/datasets/bowen-upenn/PersonaMem into "
+            "datasets/personamem_32k/"
+        ),
+    ),
 }
 
 
@@ -132,8 +149,11 @@ def ensure_dataset(name: str, base: str, force: bool = False) -> str:
     root = os.path.join(datasets_root(base), spec.name)
     os.makedirs(root, exist_ok=True)
     final = os.path.join(root, spec.relative)
+    extra_paths = [os.path.join(root, relative) for _, relative in spec.extra]
     manifest_path = os.path.join(root, "MANIFEST.json")
-    if os.path.exists(final) and not force:
+    if (os.path.exists(final)
+            and all(os.path.exists(path) for path in extra_paths)
+            and not force):
         return final
 
     errors: list[str] = []
@@ -153,12 +173,26 @@ def ensure_dataset(name: str, base: str, force: bool = False) -> str:
                 os.remove(archive)
             else:
                 _download(url, final)
+            files = [{
+                "url": url, "relative": spec.relative,
+                "sha256": _sha256(final),
+                "bytes": os.path.getsize(final),
+            }]
+            for extra_url, relative in spec.extra:
+                extra_path = os.path.join(root, relative)
+                _download(extra_url, extra_path)
+                files.append({
+                    "url": extra_url, "relative": relative,
+                    "sha256": _sha256(extra_path),
+                    "bytes": os.path.getsize(extra_path),
+                })
         except Exception as exc:  # noqa: BLE001 - report, try next URL
             errors.append(f"{url}: {exc}")
             continue
         manifest = {"dataset": spec.name, "url": url,
-                    "sha256": _sha256(final),
-                    "bytes": os.path.getsize(final)}
+                    "sha256": files[0]["sha256"],
+                    "bytes": files[0]["bytes"],
+                    "files": files}
         with open(manifest_path, "w") as handle:
             json.dump(manifest, handle, indent=2)
         return final
