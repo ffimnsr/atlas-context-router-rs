@@ -264,8 +264,23 @@ lexical recall): recall@10 **0.641**, retrieval hit rate@10 **1.000**. MCQ
 accuracy was skipped without an answer model; ICM's published 81.7% is MCQ
 accuracy with full history in context, not recall@k.
 
-QA accuracy was not graded because no reader/judge model was configured;
-pass `--with-qa` plus an OpenAI-compatible endpoint to produce that row.
+QA accuracy needs `--with-qa` plus a reader/judge model. The harness loads
+`benchmarks/.env` automatically, so copy the template once and fill in the key:
+
+```bash
+cp benchmarks/.env.example benchmarks/.env
+# edit benchmarks/.env, then run the suite
+python3 benchmarks/benchmark.py --atlas target/release/atlas \
+    --work /dev/shm/atlas-locomo-qa \
+    run --suite locomo --n 300 --topk 10 --seed 42 --with-qa
+```
+
+OpenCode Go works directly: set `ATLAS_BENCH_LLM_BASE_URL` to
+`https://opencode.ai/inference/go/openai/v1` and use raw Go model ids such as
+`glm-5.3`, not the `opencode-go/` prefix from OpenCode config. Existing shell
+variables override `.env` values. See
+[`benchmarks/README.md#qa-accuracy-with-opencode-go`](benchmarks/README.md#qa-accuracy-with-opencode-go)
+for LongMemEval and PersonaMem commands, endpoint rules, and Go usage limits.
 
 ## Project Policy and Maintenance
 

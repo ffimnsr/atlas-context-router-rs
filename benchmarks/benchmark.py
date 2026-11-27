@@ -16,6 +16,9 @@ Suites
 
 Deterministic by default: without `--with-qa` no suite calls a model.
 
+QA credentials load from `benchmarks/.env` (see `.env.example`); variables
+already present in the shell environment win.
+
 Examples
     python3 benchmarks/benchmark.py datasets --dataset locomo
     python3 benchmarks/benchmark.py run --suite locomo --n 300 --topk 10
@@ -38,9 +41,11 @@ from pathlib import Path
 from typing import Any
 
 BENCHMARKS_ROOT = Path(__file__).resolve().parent
+ENV_FILE = BENCHMARKS_ROOT / ".env"
 sys.path.insert(0, str(BENCHMARKS_ROOT))
 
 from lib import datasets  # noqa: E402
+from lib.envfile import load_env_file  # noqa: E402
 from lib.judge import LlmClient  # noqa: E402
 from lib.metrics import round_report  # noqa: E402
 from suites import SUITES, load  # noqa: E402
@@ -439,6 +444,11 @@ def cmd_list(_args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _applied, malformed = load_env_file(ENV_FILE)
+    if malformed:
+        lines = ", ".join(str(line) for line in malformed)
+        print(f"benchmark: ignored malformed {ENV_FILE.name} line(s): {lines}",
+              file=sys.stderr)
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "run":

@@ -28,13 +28,10 @@ python3 benchmarks/benchmark.py run --suite perf --perf-repo /tmp/requests-clone
 # repo on tmpfs to avoid ~1 s/write fsync stalls on some disks:
 python3 benchmarks/benchmark.py --work /dev/shm/atlas-bench \
     run --suite locomo --n 300
-```
 
-# 3. QA accuracy needs one OpenAI-compatible model for reader + judge
-export ATLAS_BENCH_LLM_BASE_URL=https://api.moonshot.ai/v1
-export ATLAS_BENCH_LLM_API_KEY=...
-python3 benchmarks/benchmark.py run --suite locomo --n 300 --with-qa \
-    --llm-model kimi-k2.6 --judge-model kimi-k2.6
+# 3. QA accuracy needs one reader/judge model. Configure benchmarks/.env
+# once (see "QA accuracy with OpenCode Go"), then:
+python3 benchmarks/benchmark.py run --suite locomo --n 300 --with-qa
 
 # 4. codegraph accuracy needs a truth key from codegraph-bench + matching checkout
 python3 benchmarks/benchmark.py run --suite codegraph \
@@ -44,6 +41,88 @@ python3 benchmarks/benchmark.py run --suite codegraph \
 # 5. everything whose prerequisites exist
 python3 benchmarks/benchmark.py run --suite all
 ```
+
+## QA accuracy with OpenCode Go
+
+Deterministic suites never call a model. `--with-qa` enables the reader and
+judge passes; without it, `ATLAS_BENCH_LLM_*` values are ignored. The client is
+plain OpenAI-compatible: it posts to
+`{ATLAS_BENCH_LLM_BASE_URL}/chat/completions` with `Authorization: Bearer`, so
+OpenCode Go works without a harness change.
+
+The harness reads `benchmarks/.env` on startup (stdlib parser, no
+python-dotenv). Only `ATLAS_BENCH_*` keys are applied, so the file cannot
+rewrite `PATH` or other process-wide state. Copy the template and fill in the
+key:
+
+```bash
+cp benchmarks/.env.example benchmarks/.env
+${EDITOR:-vi} benchmarks/.env
+```
+
+```dotenv
+ATLAS_BENCH_LLM_BASE_URL=https://opencode.ai/inference/go/openai/v1
+ATLAS_BENCH_LLM_API_KEY=<opencode-go-api-key>
+ATLAS_BENCH_LLM_MODEL=glm-5.3
+ATLAS_BENCH_JUDGE_MODEL=glm-5.3
+```
+
+`benchmarks/.env` is gitignored. Existing shell variables override the file, so
+one-off runs can still use `export` or flags. Do not commit the key.
+
+Smoke test the endpoint before a long run (LongMemEval `--n 1` ingests one item,
+while LOCOMO ingests all conversations regardless of sample size):
+
+```bash
+python3 benchmarks/benchmark.py --work /dev/shm/atlas-qa-smoke \
+    run --suite longmemeval --n 1 --topk 10 --seed 42 --with-qa
+```
+
+Run QA suites:
+
+```bash
+python3 benchmarks/benchmark.py \
+    --atlas target/release/atlas --work /dev/shm/atlas-locomo-qa \
+    run --suite locomo --n 300 --topk 10 --seed 42 --with-qa
+
+python3 benchmarks/benchmark.py \
+    --atlas target/release/atlas --work /dev/shm/atlas-lme-qa \
+    run --suite longmemeval --n 50 --topk 10 --seed 42 --with-qa
+
+python3 benchmarks/benchmark.py \
+    --atlas target/release/atlas --work /dev/shm/atlas-personamem-qa \
+    run --suite personamem --n 0 --topk 10 --seed 42 --with-qa
+```
+
+Endpoint and model rules:
+
+- Base URL must include `/openai/v1`; the client appends `/chat/completions`.
+  `https://opencode.ai/inference/go` alone returns 404.
+- Pass raw model ids (`glm-5.3`, `kimi-k3`, `qwen3.8-max`). Do not use the
+  OpenCode config prefix `opencode-go/<id>`.
+- Free model ids are OpenCode-client only; use Go-covered paid models for
+  direct API calls.
+- List available ids:
+  `curl -H "Authorization: Bearer $ATLAS_BENCH_LLM_API_KEY" https://opencode.ai/inference/go/v1/models`
+- Pay-as-you-go Console instead of Go: use
+  `https://opencode.ai/inference/openai/v1`.
+- `--llm-model` and `--judge-model` override the env values; the judge falls
+  back to the reader model when `ATLAS_BENCH_JUDGE_MODEL` is unset.
+
+Limits and failure behavior:
+
+- QA makes two calls per question (answer + judge), plus context tokens, so
+  Go's 5-hour, weekly, and monthly limits apply.
+- OpenCode Go asks clients to send a stable `x-opencode-session` and a
+  descriptive user agent. This harness sends neither. If Go starts returning
+  403/429, add them in `benchmarks/lib/judge.py`.
+- `temperature` is fixed at `0.0`. Models that reject it need a different Go
+  model.
+- A failed LLM call after three retries aborts the suite instead of marking a
+  single row skipped; run the one-question smoke test first.
+
+The token ledger from each QA run is written to the suite JSON as
+`qa.token_ledger`, so cost can be compared across runs.
 
 Results land in `benchmarks/results/run-<UTC timestamp>/` as one JSON ledger
 per suite plus `summary.json` with headline metrics. Suites print phase
