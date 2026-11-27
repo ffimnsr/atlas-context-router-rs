@@ -113,9 +113,11 @@ Limits and failure behavior:
 
 - QA makes two calls per question (answer + judge), plus context tokens, so
   Go's 5-hour, weekly, and monthly limits apply.
-- OpenCode Go asks clients to send a stable `x-opencode-session` and a
-  descriptive user agent. This harness sends neither. If Go starts returning
-  403/429, add them in `benchmarks/lib/judge.py`.
+- The client sends `User-Agent: atlas-benchmark/0.1` and one stable
+  `x-opencode-session` per run. OpenCode Go/Cloudflare blocks Python's default
+  `Python-urllib` user agent with `403 error code: 1010`.
+- A 403 from another provider usually means key, entitlement, or model mismatch;
+  the suite error now includes the response body.
 - `temperature` is fixed at `0.0`. Models that reject it need a different Go
   model.
 - A failed LLM call after three retries aborts the suite instead of marking a

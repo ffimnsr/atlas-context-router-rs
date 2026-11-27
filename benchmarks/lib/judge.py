@@ -14,6 +14,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -53,6 +54,11 @@ class LlmClient:
     timeout_s: int = 180
     temperature: float = 0.0
     max_retries: int = 3
+    user_agent: str = "atlas-benchmark/0.1"
+    # OpenCode Go asks for a stable per-conversation session id; harmless for
+    # other OpenAI-compatible endpoints that ignore unknown headers.
+    session_id: str = field(
+        default_factory=lambda: "atlas-bench-" + uuid.uuid4().hex)
     # Separate judge model so one model can play every LLM role (graphify
     # fairness rule); empty means "same as reader model".
     judge_model_name: str = ""
@@ -91,6 +97,8 @@ class LlmClient:
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
+            "User-Agent": self.user_agent,
+            "x-opencode-session": self.session_id,
         }
         last_error = ""
         for attempt in range(self.max_retries):
@@ -100,8 +108,20 @@ class LlmClient:
                     data = json.loads(resp.read().decode("utf-8"))
                 self.ledger.add(data.get("usage"))
                 return data
-            except (urllib.error.URLError, urllib.error.HTTPError,
-                    json.JSONDecodeError, TimeoutError, OSError) as exc:
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    detail = exc.read().decode("utf-8", "replace")[:500]
+                except OSError:
+                    pass
+                finally:
+                    exc.close()
+                last_error = f"HTTP {exc.code} {exc.reason}"
+                if detail:
+                    last_error += f": {detail}"
+                time.sleep(1.5 * (attempt + 1))
+            except (urllib.error.URLError, json.JSONDecodeError,
+                    TimeoutError, OSError) as exc:
                 last_error = str(exc)
                 time.sleep(1.5 * (attempt + 1))
         raise LlmUnavailable(f"LLM call failed after retries: {last_error}")
