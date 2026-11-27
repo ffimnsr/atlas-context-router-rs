@@ -38,8 +38,8 @@ from typing import Any
 
 from lib import datasets, metrics
 from lib.atlas_cli import AtlasCli
-from lib.atlas_mcp import McpSession
 from lib.judge import LlmClient, judge_key_facts
+from lib.memory_ingest import open_memory_store
 from lib.progress import Progress
 
 TURN_ID_RE = re.compile(r"\[([^\[\]]+)\]")
@@ -202,21 +202,6 @@ def ingest_conversation(store: Any, conv: dict[str, Any]) -> dict[str, Any]:
             "duration_ms": (time.monotonic() - started) * 1000.0}
 
 
-def _cli_store(cli: AtlasCli) -> Any:
-    def store(text: str, topic: str, tags: list[str]) -> None:
-        cli.memory_store(text=text, topic=topic, tags=tags)
-    return store
-
-
-def _mcp_store(session: McpSession) -> Any:
-    def store(text: str, topic: str, tags: list[str]) -> None:
-        session.call_tool("memory_store", {
-            "text": text, "topic": topic, "scope": "project",
-            "tags": tags,
-        })
-    return store
-
-
 def _ingest_surface(ctx: dict[str, Any], cli: AtlasCli,
                     conversations: list[dict[str, Any]],
                     ) -> tuple[list[dict[str, Any]], str, float]:
@@ -226,30 +211,12 @@ def _ingest_surface(ctx: dict[str, Any], cli: AtlasCli,
     stats: list[dict[str, Any]] = []
     reporter = Progress("locomo ingest", len(conversations), every_pct=10)
     reporter.start(f"{len(conversations)} conversations, {surface} surface")
-    if surface == "cli":
-        store = _cli_store(cli)
+    with open_memory_store(ctx, cli, "locomo_ingest_surface",
+                           "--locomo-ingest-surface") as (store, surface):
         for index, conv in enumerate(conversations, start=1):
             stats.append(ingest_conversation(store, conv))
             done = sum(item["turns_stored"] for item in stats)
             reporter.update(index, f"{done} turns")
-    else:
-        session = McpSession(
-            binary=cli.binary, repo=cli.repo,
-            timeout_s=ctx.get("timeout_s", 600))
-        try:
-            session.start()
-            names = {name.lower() for name in session.tool_names()}
-            if "memory_store" not in names:
-                raise RuntimeError(
-                    "atlas MCP server does not expose memory_store; "
-                    "pass --locomo-ingest-surface cli")
-            store = _mcp_store(session)
-            for index, conv in enumerate(conversations, start=1):
-                stats.append(ingest_conversation(store, conv))
-                done = sum(item["turns_stored"] for item in stats)
-                reporter.update(index, f"{done} turns")
-        finally:
-            session.stop()
     reporter.done(f"{sum(item['turns_stored'] for item in stats)} turns")
     return stats, surface, time.monotonic() - started
 

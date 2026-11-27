@@ -91,6 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
                             help="memory ingest surface: persistent MCP stdio "
                                  "session (default, fast) or one CLI process per "
                                  "turn (slow)")
+    # longmemeval
+    run_parser.add_argument("--longmemeval-ingest-surface", default="mcp",
+                            choices=["mcp", "cli"],
+                            help="LongMemEval memory ingest surface "
+                                 "(default: persistent MCP session)")
     # crosstool
     run_parser.add_argument("--crosstool-repo", default="")
     run_parser.add_argument("--crosstool-ref", default="")
@@ -156,7 +161,8 @@ def context_from_args(args: argparse.Namespace) -> dict[str, Any]:
                 "agent_max_turns", "codegraph_repo", "truth_dir",
                 "exclude_tests", "skip_build", "export_atlas_edges",
                 "rag_dataset", "max_docs", "perf_repo", "perf_source_repo",
-                "perf_queries", "mcp_latency", "locomo_ingest_surface"):
+                "perf_queries", "mcp_latency", "locomo_ingest_surface",
+                "longmemeval_ingest_surface"):
         ctx[key] = getattr(args, key)
 
     if args.with_qa:
@@ -237,8 +243,9 @@ def _headline(name: str, report: dict[str, Any]) -> str:
         return line
     if name == "longmemeval":
         qa = report.get("qa", {})
-        line = (f"needle_recall@{report.get('topk', 10)}="
-                f"{report.get('needle_recall_at_k', 0):.3f}")
+        line = (f"session_recall@{report.get('topk', 10)}="
+                f"{report.get('session_recall_at_k_mean', 0):.3f}"
+                f"  hit_rate={report.get('session_hit_rate_at_k', 0):.3f}")
         if qa.get("graded"):
             line += f"  qa_accuracy={qa['accuracy']:.3f}"
         else:
@@ -277,10 +284,12 @@ def _describe_ctx(name: str, ctx: dict[str, Any]) -> str:
     """One-line run configuration so progress output is self-explanatory."""
     if name in ("locomo", "longmemeval"):
         n = ctx.get("n")
+        surface = (ctx.get("locomo_ingest_surface", "mcp") if name == "locomo"
+                   else ctx.get("longmemeval_ingest_surface", "mcp"))
         return (f"n={'all' if n == 0 else n if n is not None else 'suite-default'}"
                 f" topk={ctx.get('topk')} seed={ctx.get('seed')}"
                 f" qa={'on' if ctx.get('with_qa') else 'off'}"
-                f" surface={ctx.get('locomo_ingest_surface', 'mcp')}")
+                f" surface={surface}")
     if name == "crosstool":
         return (f"repo={ctx.get('crosstool_repo') or 'default'}"
                 f" baseline={bool(ctx.get('baseline'))}"
@@ -362,6 +371,7 @@ def _headline_metrics(report: dict[str, Any]) -> dict[str, Any]:
     if "skipped" in report:
         return {"skipped": report["skipped"]}
     for key in ("recall_at_k_mean", "needle_recall_at_k",
+                "session_recall_at_k_mean", "session_hit_rate_at_k",
                 "key_fact_coverage", "baseline_grep_coverage",
                 "retrieval_latency", "build", "incremental"):
         if key in report:

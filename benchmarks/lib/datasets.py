@@ -51,12 +51,13 @@ SPECS: dict[str, DatasetSpec] = {
     "longmemeval_s": DatasetSpec(
         name="longmemeval_s",
         urls=(
-            "https://huggingface.co/datasets/xiaowu0162/LongMemEval/resolve/main/LongMemEval_S.json",
+            "https://huggingface.co/datasets/xiaowu0162/longmemeval/resolve/main/longmemeval_s",
+            "https://huggingface.co/datasets/xiaowu0162/LongMemEval/resolve/main/longmemeval_s",
         ),
         relative="LongMemEval_S.json",
         manual_hint=(
-            "Download https://huggingface.co/datasets/xiaowu0162/LongMemEval "
-            "file LongMemEval_S.json into datasets/longmemeval/"
+            "Download https://huggingface.co/datasets/xiaowu0162/longmemeval "
+            "file longmemeval_s into datasets/longmemeval/LongMemEval_S.json"
         ),
     ),
     "qasper": DatasetSpec(

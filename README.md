@@ -255,6 +255,10 @@ Latest LOCOMO reference run (2026-11-27, `target/release/atlas`, n=300, seed
 | graphify (published, graph-expand) | 0.497 |
 | BM25 baseline (graphify harness) | 0.362 |
 
+LongMemEval-S reference run (n=50, seed 42, session-granularity lexical
+recall): session recall@10 **0.919**, session hit rate@10 **0.980**. Graphify's
+published 76% LongMemEval-S row is QA accuracy, not retrieval recall.
+
 QA accuracy was not graded because no reader/judge model was configured;
 pass `--with-qa` plus an OpenAI-compatible endpoint to produce that row.
 

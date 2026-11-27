@@ -75,12 +75,44 @@ recall with the default configuration; it is not a QA-accuracy comparison
 and does not use embeddings. The ledger and per-question evidence are in
 `benchmarks/results/run-20261127T070150Z/`.
 
+## Reference run: LongMemEval-S (2026-11-27)
+
+One memory row per haystack session (2,523 sessions, 24,983 turns), so
+`memory recall --limit 10` returns ten sessions and recall is measured at the
+session level the dataset defines.
+
+```bash
+python3 benchmarks/benchmark.py \
+    --atlas target/release/atlas --work /dev/shm/atlas-lme-work \
+    run --suite longmemeval --n 50 --topk 10 --seed 42
+```
+
+| Metric | Value |
+| --- | --- |
+| session recall@10 | **0.9193** |
+| session hit rate@10 (any gold session retrieved) | 0.9800 |
+| recall by type: single-session-user / assistant | 1.000 / 1.000 |
+| knowledge-update / multi-session | 0.929 / 0.920 |
+| temporal-reasoning / single-session-preference | 0.894 / 0.500 |
+| ingest | 50 items, 2,523 sessions, 24,983 turns, 99 s (MCP) |
+| recall | 50 questions, 10 s |
+
+Graphify's published LongMemEval-S row is 76% **QA accuracy**, not retrieval
+recall, so the two numbers measure different things. QA accuracy here needs
+`--with-qa` plus an OpenAI-compatible reader/judge model.
+Ledger: `benchmarks/results/run-20261127T072833Z/`.
+
+> Upstream marks the original `longmemeval_s` file deprecated in favour of
+> `longmemeval-cleaned`. This run uses the original file for comparability
+> with the published graphify row; point the spec at the cleaned file to
+> compare against the newer split.
+
 ## Suites and what they scrutinize
 
 | Suite | Mirrors | Metrics | LLM needed |
 | --- | --- | --- | --- |
 | `locomo` | graphify LOCOMO rows; OpenViking RAG LOCOMO | recall@10; QA coverage accuracy; token-F1 | only for QA |
-| `longmemeval` | graphify LongMemEval-S row | needle-session recall@k; QA accuracy (judge) | only for QA |
+| `longmemeval` | graphify LongMemEval-S row | session recall@k + hit rate; QA accuracy (judge) | only for QA |
 | `crosstool` | graphify ERPNext cross-tool (n=6) | key-fact coverage `(covered + 0.5*partial)/total`; grep baseline; optional MCP agent mode | only agent mode |
 | `codegraph` | codegraph-bench B1 | edge precision/recall/F1 per relation (calls, imports, imports_from, heritage) + micro | no |
 | `rag` | OpenViking RAG (Qasper, FinanceBench) | retrieval latency; token-F1; judge accuracy 0-4 normalized | only for QA |
@@ -121,7 +153,7 @@ Same rules as graphify's harness, kept so numbers stay auditable:
 | Dataset | Fetch | Layout produced |
 | --- | --- | --- |
 | LOCOMO | snap-research/LOCOMO | `datasets/locomo/locomo10.json` |
-| LongMemEval-S | HF xiaowu0162/LongMemEval | `datasets/longmemeval/LongMemEval_S.json` |
+| LongMemEval-S | HF xiaowu0162/longmemeval | `datasets/longmemeval_s/LongMemEval_S.json` |
 | Qasper | allenai/qasper (S3 zip) | `datasets/qasper/qasper-train-dev.json` |
 | FinanceBench | patronus-ai/financebench | `datasets/financebench/financebench_open_source.jsonl` |
 
@@ -194,6 +226,10 @@ implementations), so parsers cannot silently score zero:
 - LOCOMO category 5 (adversarial) rows count toward recall but carry no
   gold answer, so they never enter QA accuracy; `recall_by_category` and
   `recall_answerable_at_k_mean` expose both views.
+- LongMemEval rows use parallel `haystack_session_ids` / `haystack_dates` /
+  `haystack_sessions` lists and multi-session gold in `answer_session_ids`;
+  one memory row per session makes `--limit k` return k sessions. The QA
+  judge reads the stored session bodies, never the `has_answer` turn flag.
 
 - every `--json` command prints `{schema_version, command, data}`;
   the harness unwraps `data` and falls back to bracket-scan parsing;
