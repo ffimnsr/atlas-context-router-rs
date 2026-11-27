@@ -1,7 +1,8 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use crate::external::{ExternalLangParser, ExternalParserConfig};
 use crate::lang::{
@@ -24,6 +25,8 @@ use atlas_repo::DEFAULT_MAX_FILE_BYTES;
 /// Central registry that resolves a [`LangParser`] for a given file path.
 pub struct ParserRegistry {
     handlers: Vec<Box<dyn LangParser>>,
+    /// Extension-to-language aliases resolved before handler dispatch.
+    extension_aliases: BTreeMap<String, String>,
 }
 
 impl ParserRegistry {
@@ -31,6 +34,7 @@ impl ParserRegistry {
     pub fn with_defaults() -> Self {
         let mut r = Self {
             handlers: Vec::new(),
+            extension_aliases: BTreeMap::new(),
         };
         r.register(Box::new(RustParser));
         r.register(Box::new(GoParser));
@@ -55,6 +59,43 @@ impl ParserRegistry {
     /// Returns the names of all registered languages.
     pub fn supported_languages(&self) -> Vec<Cow<'static, str>> {
         self.handlers.iter().map(|h| h.language_name()).collect()
+    }
+
+    /// Map extra extensions onto languages already registered by a built-in
+    /// handler or `[parsers.external]` entry.
+    ///
+    /// Aliases are validated before insertion: the target language must be
+    /// registered, and an extension already claimed by a different language is
+    /// rejected so alias config cannot silently shadow a parser.
+    pub fn register_extension_aliases(&mut self, aliases: &BTreeMap<String, String>) -> Result<()> {
+        for (raw_extension, raw_language) in aliases {
+            let extension = normalize_extension(raw_extension);
+            ensure!(
+                !extension.is_empty(),
+                "parsers.extension_language has an empty extension key"
+            );
+            let language = raw_language.trim().to_ascii_lowercase();
+            ensure!(
+                !language.is_empty(),
+                "parsers.extension_language '{extension}' has an empty language"
+            );
+            if self.handler_by_language(&language).is_none() {
+                anyhow::bail!(
+                    "parsers.extension_language '{extension}' targets language '{language}' but no parser is registered; add a built-in language or [[parsers.external]] entry"
+                );
+            }
+
+            let probe = format!("atlas-alias-probe.{extension}");
+            if let Some(existing) = self.handler_for_builtin(&probe) {
+                ensure!(
+                    existing.language_name().eq_ignore_ascii_case(&language),
+                    "parsers.extension_language extension '{extension}' is already parsed as '{}'",
+                    existing.language_name()
+                );
+            }
+            self.extension_aliases.insert(extension, language);
+        }
+        Ok(())
     }
 
     /// Register external config-driven parsers on top of the built-ins.
@@ -147,16 +188,46 @@ impl ParserRegistry {
     }
 
     fn handler_for(&self, path: &str) -> Option<&dyn LangParser> {
-        // Prefer longest-suffix match so `.test.ts` could beat `.ts` later.
         let file_name = Path::new(path)
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(path);
+        if let Some(extension) = extension_of(file_name)
+            && let Some(language) = self.extension_aliases.get(&extension)
+            && let Some(handler) = self.handler_by_language(language)
+        {
+            return Some(handler);
+        }
+        self.handler_for_builtin(file_name)
+    }
+
+    fn handler_for_builtin(&self, file_name: &str) -> Option<&dyn LangParser> {
         self.handlers
             .iter()
             .find(|h| h.supports(file_name))
             .map(|h| h.as_ref())
     }
+
+    fn handler_by_language(&self, language: &str) -> Option<&dyn LangParser> {
+        self.handlers
+            .iter()
+            .find(|h| h.language_name().eq_ignore_ascii_case(language))
+            .map(|h| h.as_ref())
+    }
+}
+
+fn extension_of(file_name: &str) -> Option<String> {
+    Path::new(file_name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(normalize_extension)
+}
+
+fn normalize_extension(extension: &str) -> String {
+    extension
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -411,6 +482,52 @@ mod tests {
             "incremental parse with old tree must count as a reuse"
         );
         assert!(after.parser_cache_reuse_ratio > 0.0);
+    }
+
+    #[test]
+    fn extension_aliases_dispatch_to_registered_language() {
+        let mut reg = ParserRegistry::with_defaults();
+        reg.register_extension_aliases(&BTreeMap::from([(".tmpl".to_owned(), "rust".to_owned())]))
+            .expect("alias should register");
+
+        assert!(reg.supports("templates/item.tmpl"));
+        let language = reg
+            .language_for("templates/item.tmpl")
+            .expect("alias language");
+        assert_eq!(language, "rust");
+        assert!(
+            crate::language_cache_key(&language).is_some_and(|key| key.starts_with("rust:r1:")),
+            "aliased language must feed the parser cache key"
+        );
+        assert!(!ParserRegistry::with_defaults().supports("templates/item.tmpl"));
+
+        let (parsed, _tree) = reg
+            .parse("templates/item.tmpl", "hash", b"fn item() {}", None)
+            .expect("alias must parse through the target handler");
+        assert_eq!(parsed.language.as_deref(), Some("rust"));
+        assert!(
+            parsed
+                .nodes
+                .iter()
+                .any(|node| node.kind == NodeKind::Function && node.name == "item")
+        );
+    }
+
+    #[test]
+    fn extension_aliases_reject_unknown_and_shadowing_targets() {
+        let mut reg = ParserRegistry::with_defaults();
+        let error = reg
+            .register_extension_aliases(&BTreeMap::from([(
+                "tmpl".to_owned(),
+                "not-a-language".to_owned(),
+            )]))
+            .expect_err("unknown language must fail");
+        assert!(error.to_string().contains("no parser is registered"));
+
+        let error = reg
+            .register_extension_aliases(&BTreeMap::from([("rs".to_owned(), "go".to_owned())]))
+            .expect_err("shadowing a different language must fail");
+        assert!(error.to_string().contains("already parsed as"));
     }
 
     #[test]

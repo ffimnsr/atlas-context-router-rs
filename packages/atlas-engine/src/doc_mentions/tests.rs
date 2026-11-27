@@ -169,6 +169,16 @@ fn resolves_path_bare_and_rejects_dotted_foreign_qualifier() {
             && edge.confidence_tier.as_deref() == Some(MENTION_PATH_TIER)
     }));
     assert!(
+        mention_edges.iter().all(|edge| {
+            edge.extra_json
+                .get("repo_provenance")
+                .and_then(|value| value.get("repo_id"))
+                .and_then(|value| value.as_str())
+                == Some("repo_a")
+        }),
+        "mention edges must carry repo provenance for integrity checks"
+    );
+    assert!(
         !mention_edges
             .iter()
             .any(|edge| edge.target_qn.contains("::fn::sleep")),

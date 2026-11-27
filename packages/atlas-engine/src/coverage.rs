@@ -83,11 +83,15 @@ pub fn measure_repo_coverage(
     store: &Store,
     source_repo_id: &str,
     external_parsers: &[ExternalParserConfig],
+    extension_language: &BTreeMap<String, String>,
 ) -> Result<CoverageSummary> {
     let mut registry = ParserRegistry::with_defaults();
     registry
         .register_externals(external_parsers)
         .context("cannot register external parsers for coverage")?;
+    registry
+        .register_extension_aliases(extension_language)
+        .context("cannot register parser extension aliases for coverage")?;
     measure_coverage(repo_root, &registry, store, source_repo_id)
 }
 

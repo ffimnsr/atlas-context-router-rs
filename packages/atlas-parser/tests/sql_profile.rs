@@ -22,19 +22,14 @@ fn default_registry_does_not_parse_sql() {
 
 #[test]
 fn sql_profile_extracts_tables_columns_and_references() {
-    let source = br#"
-CREATE TABLE users (
-    id INTEGER PRIMARY KEY,
-    email TEXT UNIQUE,
-    org_id INTEGER REFERENCES orgs(id)
-);
-
-CREATE VIEW active_users AS
-SELECT * FROM users JOIN orgs ON orgs.id = users.org_id;
-"#;
+    let source = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sql/schema.sql"
+    ))
+    .expect("sql fixture");
     let registry = sql_registry();
     let (parsed, _) = registry
-        .parse("db/schema.sql", "hash", source, None)
+        .parse("db/schema.sql", "hash", &source, None)
         .expect("sql profile parses");
     let tables: Vec<&str> = parsed
         .nodes
@@ -73,4 +68,16 @@ SELECT * FROM users JOIN orgs ON orgs.id = users.org_id;
             .filter(|edge| edge.kind == EdgeKind::References)
             .all(|edge| edge.confidence_tier.as_deref() == Some("sql_table"))
     );
+}
+
+#[test]
+fn sql_profile_links_no_grammar_and_stays_out_of_the_default_install() {
+    let config = ExternalParserConfig {
+        extractor: Some(ExternalExtractor::Sql),
+        ..Default::default()
+    };
+    assert!(config.grammar_dir.is_none());
+    assert!(config.lib_path.is_none());
+    assert_eq!(ExternalExtractor::Sql.default_lib_function(), "");
+    assert!(!ParserRegistry::with_defaults().supports("db/schema.sql"));
 }

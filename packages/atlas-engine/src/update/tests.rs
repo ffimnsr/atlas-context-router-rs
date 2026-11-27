@@ -41,6 +41,7 @@ fn update_graph_blocks_when_parse_failure_budget_is_exceeded() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -69,6 +70,7 @@ fn update_graph_blocks_when_parse_failure_budget_is_exceeded() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -172,6 +174,7 @@ fn update_graph_registers_repo_root_for_repo_scoped_reads() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -195,6 +198,7 @@ fn update_graph_registers_repo_root_for_repo_scoped_reads() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -279,6 +283,7 @@ fn body_only_update_preserves_cross_file_caller_edge() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -337,6 +342,7 @@ fn update_changed_files_parallel_parse_completes_before_store_write() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -409,6 +415,7 @@ fn copied_file_update_keeps_source_graph() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -477,6 +484,7 @@ fn update_explicit_file_list_parse_completes_before_store_write() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -556,6 +564,7 @@ fn update_default_target_reparses_committed_changes() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -624,6 +633,7 @@ fn update_default_target_advances_indexed_ref_and_noops_when_clean() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -653,6 +663,7 @@ fn update_default_target_advances_indexed_ref_and_noops_when_clean() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )
@@ -699,6 +710,7 @@ fn update_default_target_still_sees_unstaged_changes() {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: vec![],
+            extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         },
     )

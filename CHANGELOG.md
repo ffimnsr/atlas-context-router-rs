@@ -18,6 +18,11 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 - add per-language extractor revisions and `files.parser_key` so a single-language rule change re-extracts only that language; `atlas status` reports revisions and next-build drift
 - add `[hooks] search_guard` (off/nudge/strict, fails open) and shared `text_safe` sanitizer/redaction helpers
 - add backup-before-write safety: every non-dry-run build/update takes an online WAL-safe `worldtree.db` snapshot, verifies it with `PRAGMA quick_check`, and keeps at most two backups; add `atlas backup --db worldtree|context|session|all`, `--no-backup`, `[maintenance]` config, doctor inventory, and `.atlas/.gitignore` `backups/` policy
+- add `atlas docs report` (architecture report), `atlas docs wiki` (community pages plus index), and self-contained HTML export with community colors, bounded node/edge counts, sanitized labels, and `[hooks] refresh_docs` regeneration
+- add `atlas benchmark`: offline query ledger comparing raw file-read token estimates against bounded context payloads, plus an ask-seed accuracy eval with a CI-visible floor
+- report corpus coverage, top unclassified extensions, `built_at_commit`, parser revisions, next-build re-extract counts, and `confidence_mix` in `status`/`doctor`; use one structural-node predicate for every node-count figure
+- add opt-in `[search] query_log_path` metadata JSONL for `ask`/`query_graph` and a deterministic `file_synopsis` postprocess stage surfaced in ask and get_context file targets
+- add the SQL external extractor profile with no grammar or DB client, the `atlas-scip-plugin` example adapter for SCIP JSON over `atlas-parser.v1`, and `[parsers] extension_language` aliases validated across dispatch, coverage, and `parser_key` cache reuse with `atlas doctor` alias suggestions
 
 - offload PHP, C++, C#, Java, Scala, Ruby, and Bash to runtime tree-sitter extractor profiles: the default build no longer links their grammar crates, and `[parsers.external]` `extractor` entries restore the same nodes, qualified names, and edges
 - add `ExternalExtractor` profile defaults, `ExternalLangParser::from_language` for preloaded grammars, and shared external parser validation; offloaded parser goldens stay byte-identical
@@ -35,6 +40,7 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 
 ### Fixes
 
+- stamp repo provenance on Markdown mention edges written after build/update so `atlas db-check` reports a healthy graph instead of `missing_repo_provenance`
 - record MCP `build_graph`/`update_graph` lifecycle state and `atlas doctor` file hashes under the stable repo identity; `postprocess_graph` now fails closed with `legacy_repo_identity` instead of falling back to legacy rows
 - reject `source_repo_id = 'legacy'` graph rows as `logical_inconsistency`; explicit build/update quarantines and rebuilds them under the stable identity; migration 019 drops the legacy column default from graph tables
 - resolve unscoped store lookups (file owners, node signatures, rename/delete) through a single stable repo identity and fail closed when the store holds several

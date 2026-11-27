@@ -254,3 +254,95 @@ Truncation metadata reports omissions per surface:
 ### Design rule summary
 
 Non-code artifacts are first-class context when they affect behavior. Graph-first does not mean content-blind. The context engine is the merge point; graph and content tools are coordinated inputs to it.
+
+## Graph capability surfaces
+
+The Graph Capability Improvement Patch keeps graph facts in `worldtree.db` and
+derives every new label at read time. No new store is introduced.
+
+### Ask and retrieval
+
+- `atlas ask` / `ask_graph` score node names, qualified-name tails, file-path
+  segments, and rationale text with deterministic lexical weights plus IDF and
+  squared term coverage, then traverse the graph. No model, embedding, or
+  network call is involved.
+- Seeds are selected by score, gap ratio, normalized-label dedup, and a
+  per-term guarantee. Test and doc nodes are demoted unless the question asks
+  for them. Explicit seeds accept a qualified name, unique node name, or
+  repo-relative file path and fail visibly when unresolved.
+- Refusal is explicit: a question that is exactly two or more node names
+  returns bounded candidates, and no match returns an empty answer. Exit codes
+  3 and 4 are scoped to `ask`; `query_graph` keeps its exact-symbol grammar.
+- `[search] query_log_path` optionally writes metadata-only JSONL records for
+  retrieval calls. It never records payload bodies.
+
+### Edge evidence, path confidence, and mentions
+
+- Provenance is derived from existing `confidence` and `confidence_tier`:
+  extracted, inferred, or ambiguous. Duplicate edge rows fold into one winner
+  with bounded `also_seen` evidence. `symbol_neighbors`, `trace_calls`,
+  `ask_graph`, `list_graph_stats`, and `atlas status` expose the evidence.
+- Equal-length shortest paths are enumerated up to a fixed route cap and ranked
+  by import-hub penalty, weakest-hop provenance, then deterministic tie-break.
+  `trace_calls` reports `path_confidence`, the weakest hop, routes considered,
+  and whether the cap was hit.
+- Markdown inline-code citations resolve to `References` edges only with
+  unambiguous file-path or unique-symbol evidence. Dotted qualifiers must match
+  owner-chain labels or path segments; prose-like bare names additionally need
+  section evidence; ambiguity is counted and never guessed. The mention pass
+  runs at the end of both build and update.
+
+### Rationale, decisions, and config ingest
+
+- `// NOTE:`, `// WHY:`, `// HACK:`, and `/* RATIONALE:` forms plus attached doc
+  comments are stored as bounded, redacted `extra_json.rationale` on the owning
+  node and included in node search text. Generated-file markers suppress
+  docstring capture.
+- Decision bodies resolve code spans with the same rules and persist
+  `decision_symbol_links` in `session.db`; `search_decisions` and `get_context`
+  surface the links without moving decision state into the graph.
+- MCP config files produce file, `mcp_server`, `mcp_command`, `mcp_package`, and
+  `env_var` nodes plus `contains`/`references` edges. Env var values and server
+  args are never read or persisted.
+
+### Parser identity and extended ingest
+
+- Whole-config parser fingerprints remain the fail-closed gate for external
+  grammars. Inside a build, each file's `parser_key` adds
+  `(language, EXTRACTOR_REVISION, grammar ABI)` granularity so one language's
+  extractor change does not re-extract unrelated languages.
+- `[parsers] extension_language` aliases are validated before dispatch and
+  applied to classification, registry selection, coverage, and the cache key.
+- SQL ships as an external extractor profile with no grammar or DB client.
+  SCIP JSON ingest ships as the documented `atlas-scip-plugin` example speaking
+  `atlas-parser.v1`. Live Postgres introspection is explicitly deferred with a
+  dependency-decision note in [EXTENDED-INGEST.md](EXTENDED-INGEST.md).
+
+### Community identity
+
+Community detection excludes high-degree hubs during partitioning, reattaches
+stranded nodes, splits oversized or low-cohesion clusters, and downweights
+ambiguous edges. Persisted communities are upserted by name with a
+`sha256(sorted members)` signature, remapped by signature or strict-majority
+overlap, and ordered deterministically. Consecutive detections on an unchanged
+graph therefore keep identical ids, names, and labels; a topology-hash cache
+short-circuits identical re-runs.
+
+### Coverage, artifacts, and safety
+
+- Build/update summaries and `status`/`doctor` report scanned vs represented
+  files, top unclassified extensions, `built_at_commit`, parser revisions, and
+  next-build re-extract counts. One `is_structural_node` predicate backs every
+  node-count figure.
+- `atlas docs report`, `atlas docs wiki`, and HTML export are deterministic for
+  a fixed graph plus timestamp override, sanitize model-facing labels, bound
+  node/edge counts with omission reporting, and can refresh through the
+  `[hooks] refresh_docs` hook action.
+- `atlas benchmark` produces a local offline ledger comparing raw file reads
+  with bounded context payloads; the ask retrieval eval has a CI-visible
+  accuracy floor.
+- Every non-dry-run build/update runs an online, WAL-safe `worldtree.db`
+  snapshot through `PRAGMA quick_check` before any graph write. Backup failure
+  fails closed unless `--no-backup` is explicit. Rotation keeps at most two
+  backups; `atlas backup`, doctor inventory, and the `.atlas/.gitignore`
+  `backups/` rule ship together.

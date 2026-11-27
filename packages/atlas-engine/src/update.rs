@@ -1,7 +1,7 @@
 //! Incremental update pipeline: detect changes, parse changed + dependent files,
 //! persist updated graph slices to SQLite.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::time::Instant;
 
@@ -88,6 +88,8 @@ pub struct UpdateOptions {
     pub namespace_qualified_names: bool,
     /// External (config-driven) parsers registered before the scan.
     pub external_parsers: Vec<ExternalParserConfig>,
+    /// Extension-to-language aliases applied before parser dispatch.
+    pub extension_language: BTreeMap<String, String>,
     /// Pre-write backup policy for `worldtree.db`.
     pub backup: crate::backup::BackupPolicy,
 }
@@ -103,6 +105,7 @@ impl Default for UpdateOptions {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: Vec::new(),
+            extension_language: BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         }
     }
@@ -350,6 +353,9 @@ pub fn update_graph(
     registry
         .register_externals(&opts.external_parsers)
         .context("cannot register external parsers")?;
+    registry
+        .register_extension_aliases(&opts.extension_language)
+        .context("cannot register parser extension aliases")?;
     let mut parse_errors = 0usize;
     let mut skipped_unsupported = 0usize;
     // In-process tree cache: trees from this run are reused when a file is
@@ -751,6 +757,7 @@ pub fn update_graph(
         &store,
         &source_repo_id,
         &opts.external_parsers,
+        &opts.extension_language,
     )
     .unwrap_or_default();
     let summary = UpdateSummary {

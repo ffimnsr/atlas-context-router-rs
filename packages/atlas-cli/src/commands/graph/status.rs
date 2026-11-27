@@ -529,6 +529,7 @@ pub fn run_status(cli: &Cli) -> Result<()> {
         &store,
         &source_repo_id,
         &config.parsers.external,
+        &config.parsers.extension_language,
     )
     .unwrap_or_default();
     let changes = changed_files(repo_root, &detect_changes_target(&base, staged))

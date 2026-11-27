@@ -341,6 +341,9 @@ pub(crate) fn parser_registry_from_config(repo_root: &str) -> ParserRegistry {
     if let Err(error) = registry.register_externals(&config.parsers.external) {
         tracing::warn!("external parsers unavailable for status checks: {error:#}");
     }
+    if let Err(error) = registry.register_extension_aliases(&config.parsers.extension_language) {
+        tracing::warn!("parser extension aliases unavailable for status checks: {error:#}");
+    }
     registry
 }
 

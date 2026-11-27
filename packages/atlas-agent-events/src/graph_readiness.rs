@@ -264,9 +264,14 @@ pub fn pending_graph_relevant_changes(repo_root: &str, db_path: &str) -> Option<
     // graph-relevant for hook-triggered refresh decisions.
     if let Ok(config) =
         atlas_engine::Config::load(&atlas_engine::paths::atlas_dir(repo_root_path.as_str()))
-        && let Err(error) = registry.register_externals(&config.parsers.external)
     {
-        tracing::warn!("external parsers unavailable: {error:#}");
+        if let Err(error) = registry.register_externals(&config.parsers.external) {
+            tracing::warn!("external parsers unavailable: {error:#}");
+        }
+        if let Err(error) = registry.register_extension_aliases(&config.parsers.extension_language)
+        {
+            tracing::warn!("parser extension aliases unavailable: {error:#}");
+        }
     }
 
     Some(unique_sorted_paths(

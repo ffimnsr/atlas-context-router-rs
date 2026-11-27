@@ -1,0 +1,19 @@
+{
+  "metadata": { "version": "0.3.0", "tool_info": { "name": "scip-example" } },
+  "documents": [
+    {
+      "language": "rust",
+      "relative_path": "src/main.rs",
+      "occurrences": [
+        { "range": [2, 0, 2, 9], "symbol": "scip-example 0.1 src/main.rs/main().", "symbol_roles": 1 },
+        { "range": [6, 4, 6, 10], "symbol": "scip-example 0.1 src/main.rs/Config#", "symbol_roles": 1 },
+        { "range": [3, 4, 3, 10], "symbol": "scip-example 0.1 src/lib.rs/helper().", "symbol_roles": 0 }
+      ],
+      "symbols": [
+        { "symbol": "scip-example 0.1 src/main.rs/main().", "display_name": "main", "kind": "Function" },
+        { "symbol": "scip-example 0.1 src/main.rs/Config#", "display_name": "Config", "kind": "Struct" },
+        { "symbol": "scip-example 0.1 src/lib.rs/helper().", "display_name": "helper", "kind": "Function" }
+      ]
+    }
+  ]
+}

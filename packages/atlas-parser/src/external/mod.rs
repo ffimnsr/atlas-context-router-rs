@@ -149,6 +149,18 @@ pub enum ExternalExtractor {
 }
 
 impl ExternalExtractor {
+    /// Every bundled extractor profile, in stable declaration order.
+    pub const ALL: [Self; 8] = [
+        Self::Php,
+        Self::Cpp,
+        Self::CSharp,
+        Self::Java,
+        Self::Scala,
+        Self::Ruby,
+        Self::Bash,
+        Self::Sql,
+    ];
+
     /// Canonical language name stored on graph nodes.
     pub fn language_name(self) -> &'static str {
         match self {

@@ -1,6 +1,6 @@
 //! Full-build pipeline: scan tracked files, parse, persist to SQLite.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::time::Instant;
 
@@ -37,6 +37,8 @@ pub struct BuildOptions {
     pub namespace_qualified_names: bool,
     /// External (config-driven) parsers registered before the scan.
     pub external_parsers: Vec<ExternalParserConfig>,
+    /// Extension-to-language aliases applied before parser dispatch.
+    pub extension_language: BTreeMap<String, String>,
     /// Pre-write backup policy for `worldtree.db`.
     pub backup: crate::backup::BackupPolicy,
 }
@@ -51,6 +53,7 @@ impl Default for BuildOptions {
             source_repo_id: None,
             namespace_qualified_names: false,
             external_parsers: Vec::new(),
+            extension_language: BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
         }
     }
@@ -128,6 +131,9 @@ pub fn build_graph(
     registry
         .register_externals(&opts.external_parsers)
         .context("cannot register external parsers")?;
+    registry
+        .register_extension_aliases(&opts.extension_language)
+        .context("cannot register parser extension aliases")?;
     let owners = discover_package_owners(repo_root).context("cannot discover package owners")?;
 
     let _scan_span = tracing::info_span!("build.scan").entered();
@@ -586,6 +592,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![external],
+                extension_language: std::collections::BTreeMap::new(),
                 backup: crate::backup::BackupPolicy::default(),
             },
         )
@@ -597,6 +604,52 @@ mod tests {
         assert!(
             sigs.contains_key("main.myrs::function::hello"),
             "external-language symbol must be in the graph"
+        );
+    }
+
+    #[test]
+    fn build_graph_dispatches_extension_aliases_to_target_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_root = dir.path();
+        git(repo_root, &["init", "--quiet"]);
+        std::fs::create_dir_all(repo_root.join("templates")).unwrap();
+        std::fs::write(
+            repo_root.join("templates/item.tmpl"),
+            "fn item() -> i32 {\n    1\n}\n",
+        )
+        .unwrap();
+        git(repo_root, &["add", "templates/item.tmpl"]);
+        git(repo_root, &["commit", "--quiet", "-m", "init"]);
+
+        let db_path = repo_root.join("worldtree.db");
+        let summary = build_graph(
+            Utf8Path::from_path(repo_root).unwrap(),
+            db_path.to_str().unwrap(),
+            &BuildOptions {
+                fail_fast: true,
+                dry_run: false,
+                batch_size: 16,
+                budget: BuildRunBudget::default(),
+                source_repo_id: None,
+                namespace_qualified_names: false,
+                external_parsers: Vec::new(),
+                extension_language: std::collections::BTreeMap::from([(
+                    "tmpl".to_owned(),
+                    "rust".to_owned(),
+                )]),
+                backup: crate::backup::BackupPolicy::default(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(summary.parsed, 1, "aliased extension must be parsed");
+        let store = Store::open(db_path.to_str().unwrap()).unwrap();
+        let sigs = store
+            .node_signatures_by_file("templates/item.tmpl")
+            .unwrap();
+        assert!(
+            sigs.contains_key("templates/item.tmpl::fn::item"),
+            "alias must dispatch through the rust handler: {sigs:?}"
         );
     }
 
@@ -630,6 +683,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![external],
+                extension_language: std::collections::BTreeMap::new(),
                 backup: crate::backup::BackupPolicy::default(),
             },
         )
@@ -733,6 +787,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![],
+                extension_language: std::collections::BTreeMap::new(),
                 backup: crate::backup::BackupPolicy::default(),
             },
         )
@@ -888,6 +943,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![],
+                extension_language: std::collections::BTreeMap::new(),
                 backup: crate::backup::BackupPolicy::default(),
             },
         )
@@ -932,6 +988,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![],
+                extension_language: std::collections::BTreeMap::new(),
                 backup: crate::backup::BackupPolicy::default(),
             },
         )
@@ -981,6 +1038,7 @@ mod tests {
                 source_repo_id: None,
                 namespace_qualified_names: false,
                 external_parsers: vec![],
+                extension_language: std::collections::BTreeMap::new(),
                 backup: crate::backup::BackupPolicy::default(),
             },
         )
@@ -1063,6 +1121,7 @@ mod tests {
                 source_repo_id: Some(repo_a_id.clone()),
                 namespace_qualified_names: true,
                 external_parsers: vec![],
+                extension_language: std::collections::BTreeMap::new(),
                 backup: crate::backup::BackupPolicy::default(),
             },
         )
@@ -1078,6 +1137,7 @@ mod tests {
                 source_repo_id: Some(repo_b_id.clone()),
                 namespace_qualified_names: true,
                 external_parsers: vec![],
+                extension_language: std::collections::BTreeMap::new(),
                 backup: crate::backup::BackupPolicy::default(),
             },
         )

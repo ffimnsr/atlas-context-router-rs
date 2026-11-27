@@ -327,6 +327,7 @@ fn run_registered_updates(
                 namespace_qualified_names: registration.relationship.kind
                     != RepoRelationshipKind::Root,
                 external_parsers: config.parsers.external.clone(),
+                extension_language: config.parsers.extension_language.clone(),
                 backup: super::backup_policy(config, no_backup),
             },
         );
@@ -616,6 +617,7 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                     source_repo_id: Some(source_repo_id.clone()),
                     namespace_qualified_names: false,
                     external_parsers: config.parsers.external.clone(),
+                    extension_language: config.parsers.extension_language.clone(),
                     backup: super::backup_policy(&config, no_backup),
                 },
             )
@@ -654,6 +656,7 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                     source_repo_id: Some(source_repo_id.clone()),
                     namespace_qualified_names: false,
                     external_parsers: config.parsers.external.clone(),
+                    extension_language: config.parsers.extension_language.clone(),
                     backup: super::backup_policy(&config, no_backup),
                 },
             )

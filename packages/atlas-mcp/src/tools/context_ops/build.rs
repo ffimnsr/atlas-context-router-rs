@@ -300,6 +300,7 @@ fn execute_graph_operation(
                     namespace_qualified_names: false,
 
                     external_parsers: config.parsers.external.clone(),
+                    extension_language: config.parsers.extension_language.clone(),
                     backup: atlas_engine::BackupPolicy {
                         enabled: config.maintenance.backup_before_write,
                         keep: config.maintenance.backup_keep.clamp(1, 2),
@@ -342,6 +343,7 @@ fn execute_graph_operation(
                     namespace_qualified_names: false,
 
                     external_parsers: config.parsers.external.clone(),
+                    extension_language: config.parsers.extension_language.clone(),
                     backup: atlas_engine::BackupPolicy {
                         enabled: config.maintenance.backup_before_write,
                         keep: config.maintenance.backup_keep.clamp(1, 2),
@@ -571,6 +573,7 @@ fn execute_graph_operation(
                 source_repo_id: Some(stable_repo_id(repo_root_path.as_path())),
                 namespace_qualified_names: false,
                 external_parsers: config.parsers.external.clone(),
+                extension_language: std::collections::BTreeMap::new(),
                 backup: atlas_engine::BackupPolicy {
                     enabled: config.maintenance.backup_before_write,
                     keep: config.maintenance.backup_keep.clamp(1, 2),

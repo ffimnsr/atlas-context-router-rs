@@ -301,6 +301,7 @@ fn load_coverage(repo: &str, store: &Store) -> CoverageInput {
         store,
         &source_repo_id,
         &config.parsers.external,
+        &config.parsers.extension_language,
     )
     .unwrap_or_default();
     CoverageInput {

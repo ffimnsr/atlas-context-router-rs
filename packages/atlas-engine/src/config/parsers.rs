@@ -1,9 +1,11 @@
 //! `[parsers]` configuration: external (config-driven) language parsers.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use atlas_parser::ExternalParserConfig;
+use atlas_parser::{ExternalExtractor, ExternalParserConfig, ParserRegistry};
 
 /// Parser configuration surface.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -11,6 +13,16 @@ pub struct ParsersConfig {
     /// External languages registered on top of the built-in handlers.
     #[serde(default)]
     pub external: Vec<ExternalParserConfig>,
+    /// Extension-to-language aliases applied before parser dispatch.
+    ///
+    /// Keys are extensions without the leading dot; values are built-in
+    /// language names, profile extractor names, or `[parsers.external]`
+    /// language names.
+    #[serde(default)]
+    pub extension_language: BTreeMap<String, String>,
+    /// Duplicate normalized alias keys discovered while applying defaults.
+    #[serde(skip)]
+    pub alias_conflicts: Vec<String>,
 }
 
 impl ParsersConfig {
@@ -18,6 +30,21 @@ impl ParsersConfig {
     pub fn apply_defaults(&mut self) {
         for config in &mut self.external {
             config.apply_defaults();
+        }
+
+        let aliases = std::mem::take(&mut self.extension_language);
+        self.alias_conflicts.clear();
+        for (raw_extension, raw_language) in aliases {
+            let extension = normalize_extension(&raw_extension);
+            let language = raw_language.trim().to_ascii_lowercase();
+            if let Some(previous) = self.extension_language.get(&extension)
+                && previous != &language
+            {
+                self.alias_conflicts.push(format!(
+                    "extension '{extension}' maps to both '{previous}' and '{language}'"
+                ));
+            }
+            self.extension_language.insert(extension, language);
         }
     }
 
@@ -63,8 +90,75 @@ impl ParsersConfig {
                 seen_extensions.push(extension);
             }
         }
+
+        ensure!(
+            self.alias_conflicts.is_empty(),
+            "parsers.extension_language has conflicting duplicates: {}",
+            self.alias_conflicts.join("; ")
+        );
+
+        let mut known_languages: BTreeSet<String> = ParserRegistry::with_defaults()
+            .supported_languages()
+            .into_iter()
+            .map(|language| language.into_owned())
+            .collect();
+        known_languages.extend(
+            ExternalExtractor::ALL
+                .into_iter()
+                .map(|extractor| extractor.language_name().to_owned()),
+        );
+        known_languages.extend(
+            self.external
+                .iter()
+                .filter(|config| !config.language_name.is_empty())
+                .map(|config| config.language_name.to_ascii_lowercase()),
+        );
+
+        let builtins = ParserRegistry::with_defaults();
+        for (extension, language) in &self.extension_language {
+            ensure!(
+                !extension.is_empty(),
+                "parsers.extension_language has an empty extension key"
+            );
+            ensure!(
+                !extension.contains(['.', '/', '\\']),
+                "parsers.extension_language '{extension}' must be a bare extension without dots or path separators"
+            );
+            ensure!(
+                known_languages.contains(language),
+                "parsers.extension_language '{extension}' targets unknown language '{language}'"
+            );
+
+            if let Some(existing) = builtins.language_for(&format!("atlas-alias-probe.{extension}"))
+            {
+                ensure!(
+                    existing.eq_ignore_ascii_case(language),
+                    "parsers.extension_language extension '{extension}' is already parsed as '{existing}'"
+                );
+            }
+            for config in &self.external {
+                if config
+                    .extensions
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+                {
+                    ensure!(
+                        config.language_name.eq_ignore_ascii_case(language),
+                        "parsers.extension_language extension '{extension}' is already registered by external parser '{}'",
+                        config.language_name
+                    );
+                }
+            }
+        }
         Ok(())
     }
+}
+
+fn normalize_extension(extension: &str) -> String {
+    extension
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -84,6 +178,7 @@ mod tests {
     fn profile_defaults_are_applied_before_validation() {
         let mut config = ParsersConfig {
             external: vec![profile(ExternalExtractor::Php)],
+            ..Default::default()
         };
         config.apply_defaults();
         config.validate().unwrap();
@@ -101,6 +196,7 @@ mod tests {
                 language_name: "jvm".to_owned(),
                 ..profile(ExternalExtractor::Java)
             }],
+            ..Default::default()
         };
         config.apply_defaults();
         let error = config.validate().expect_err("mismatch should fail");
@@ -120,6 +216,7 @@ mod tests {
         });
         let mut config = ParsersConfig {
             external: vec![entry],
+            ..Default::default()
         };
         config.apply_defaults();
         let error = config.validate().expect_err("symbols should fail");
@@ -135,6 +232,7 @@ mod tests {
                 grammar_dir: Some("grammars/tree-sitter-zig".to_owned()),
                 ..Default::default()
             }],
+            ..Default::default()
         };
         let error = config
             .validate()
@@ -237,6 +335,7 @@ mod tests {
         profile_entry.command = Some("bin/parser".to_owned());
         let mut config = ParsersConfig {
             external: vec![profile_entry],
+            ..Default::default()
         };
         config.apply_defaults();
         let error = config
@@ -300,6 +399,7 @@ mod tests {
         profile_entry.query = Some("(function_declaration) @atlas.definition.function".to_owned());
         let mut config = ParsersConfig {
             external: vec![profile_entry],
+            ..Default::default()
         };
         config.apply_defaults();
         let error = config.validate().expect_err("profile rejects query fields");
@@ -333,6 +433,7 @@ mod tests {
                 profile(ExternalExtractor::Php),
                 profile(ExternalExtractor::Php),
             ],
+            ..Default::default()
         };
         config.apply_defaults();
         let error = config
@@ -347,6 +448,7 @@ mod tests {
         entry.lib_path = Some("grammars/libtree-sitter-bash.so".to_owned());
         let mut config = ParsersConfig {
             external: vec![entry],
+            ..Default::default()
         };
         config.apply_defaults();
         let error = config
@@ -356,6 +458,97 @@ mod tests {
             error
                 .to_string()
                 .contains("exactly one of grammar_dir or lib_path")
+        );
+    }
+
+    #[test]
+    fn extension_aliases_normalize_and_validate_known_targets() {
+        let mut config = ParsersConfig {
+            extension_language: BTreeMap::from([
+                (".TMPL".to_owned(), "Rust".to_owned()),
+                ("pyi".to_owned(), "python".to_owned()),
+                ("zsh".to_owned(), "bash".to_owned()),
+            ]),
+            ..Default::default()
+        };
+        config.apply_defaults();
+        config
+            .validate()
+            .expect("built-in and profile languages should validate");
+
+        assert_eq!(
+            config.extension_language.get("tmpl").map(String::as_str),
+            Some("rust")
+        );
+        assert_eq!(
+            config.extension_language.get("zsh").map(String::as_str),
+            Some("bash")
+        );
+    }
+
+    #[test]
+    fn extension_aliases_reject_unknown_language_and_shadowing() {
+        let mut unknown = ParsersConfig {
+            extension_language: BTreeMap::from([("tmpl".to_owned(), "zig".to_owned())]),
+            ..Default::default()
+        };
+        unknown.apply_defaults();
+        let error = unknown.validate().expect_err("unknown target");
+        assert!(
+            error.to_string().contains("targets unknown language"),
+            "unexpected error: {error}"
+        );
+
+        let mut shadow = ParsersConfig {
+            extension_language: BTreeMap::from([("rs".to_owned(), "go".to_owned())]),
+            ..Default::default()
+        };
+        shadow.apply_defaults();
+        let error = shadow.validate().expect_err("shadowed built-in extension");
+        assert!(
+            error.to_string().contains("already parsed as"),
+            "unexpected error: {error}"
+        );
+
+        let dotted = ParsersConfig {
+            extension_language: BTreeMap::from([("tar.gz".to_owned(), "rust".to_owned())]),
+            ..Default::default()
+        };
+        let error = dotted.validate().expect_err("multi-dot extension");
+        assert!(
+            error.to_string().contains("bare extension"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn extension_aliases_reject_conflicting_duplicates_and_external_extensions() {
+        let mut config = ParsersConfig {
+            extension_language: BTreeMap::from([
+                ("tmpl".to_owned(), "rust".to_owned()),
+                (".tmpl".to_owned(), "go".to_owned()),
+            ]),
+            ..Default::default()
+        };
+        config.apply_defaults();
+        let error = config.validate().expect_err("conflicting duplicate");
+        assert!(
+            error.to_string().contains("conflicting duplicates"),
+            "unexpected error: {error}"
+        );
+
+        let mut external = ParsersConfig {
+            external: vec![profile(ExternalExtractor::Php)],
+            extension_language: BTreeMap::from([("php".to_owned(), "rust".to_owned())]),
+            ..Default::default()
+        };
+        external.apply_defaults();
+        let error = external.validate().expect_err("external extension shadow");
+        assert!(
+            error
+                .to_string()
+                .contains("already registered by external parser"),
+            "unexpected error: {error}"
         );
     }
 }

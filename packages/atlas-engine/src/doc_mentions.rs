@@ -9,7 +9,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{Context, Result};
-use atlas_core::{Edge, EdgeKind, Node, NodeKind};
+use atlas_core::{Edge, EdgeKind, Node, NodeKind, RepoProvenance};
 use atlas_store_sqlite::{NodeListFilter, Store};
 use camino::Utf8Path;
 
@@ -32,6 +32,9 @@ pub fn refresh_doc_mentions(
     source_repo_id: &str,
 ) -> Result<MentionPassSummary> {
     let index = MentionIndex::load(store, source_repo_id)?;
+    let provenance = RepoProvenance::new(source_repo_id.to_owned())
+        .with_repo_fingerprint(format!("repo_fp_{source_repo_id}"));
+    let provenance_json = serde_json::to_value(&provenance).unwrap_or(serde_json::Value::Null);
     let mut summary = MentionPassSummary::default();
     let mut line_cache: HashMap<String, Option<Vec<String>>> = HashMap::new();
 
@@ -79,8 +82,11 @@ pub fn refresh_doc_mentions(
                         line,
                         confidence: if tier == MENTION_PATH_TIER { 1.0 } else { 0.95 },
                         confidence_tier: Some(tier.to_owned()),
-                        extra_json: serde_json::json!({ "mention": text }),
-                        repo_provenance: None,
+                        extra_json: serde_json::json!({
+                            "mention": text,
+                            "repo_provenance": provenance_json.clone(),
+                        }),
+                        repo_provenance: Some(provenance.clone()),
                     });
                 }
                 Resolution::Ambiguous => summary.ambiguous += 1,

@@ -238,8 +238,8 @@ Rules:
 
 #### Phase 0 — Baseline and fixtures
 
-- [ ] record pre-patch `cargo test --workspace` result, release binary size, and `atlas --json status` output for this repository
-- [ ] record an `atlas trace` JSON snapshot for two known connected symbols as the path-output baseline
+- [x] record pre-patch `cargo test --workspace` result, release binary size, and `atlas --json status` output for this repository
+- [x] record an `atlas trace` JSON snapshot for two known connected symbols as the path-output baseline
 - [x] run `atlas communities detect` twice on this repository and record any community name/id churn between runs
 - [x] add an ask-eval fixture corpus under `packages/atlas-search/tests/support/` covering unique labels, dotted names, same-name tests vs source, Markdown citations, and one ambiguous name
 - [x] keep `query_graph_rejects_unrecognized_natural_language_intent_phrase` green while adding the ask surface (rejection contract unchanged)
@@ -373,11 +373,11 @@ Rules:
 #### Phase 13 — Extended ingest
 
 - [x] add `packages/atlas-parser/src/lang/sql.rs` shipped as an external profile (`[[parsers.external]] extractor = "sql"`) extracting tables/views as `Struct`, columns as `Variable` with `Contains`, foreign keys and routine reads/writes as `References` with tier `sql_table`
-- [ ] add SQL fixture tests and record the release binary-size delta proving the default install is unchanged
-- [ ] defer live Postgres introspection explicitly with a dependency-decision note (no DB client crate added in this patch)
-- [ ] add a documented example adapter converting `scip index` output to the existing out-of-process parser-plugin JSON protocol plus a fixture test through that protocol
-- [ ] add `[parsers] extension_language` alias config validated against known language names and profile extractors, honored by classification, registry dispatch, and the cache key
-- [ ] make `atlas doctor` suggest alias snippets for top unclassified extensions
+- [x] add SQL fixture tests and record the release binary-size delta proving the default install is unchanged
+- [x] defer live Postgres introspection explicitly with a dependency-decision note (no DB client crate added in this patch)
+- [x] add a documented example adapter converting `scip index` output to the existing out-of-process parser-plugin JSON protocol plus a fixture test through that protocol
+- [x] add `[parsers] extension_language` alias config validated against known language names and profile extractors, honored by classification, registry dispatch, and the cache key
+- [x] make `atlas doctor` suggest alias snippets for top unclassified extensions
 
 #### Phase 14 — Query-log feedback and file synopsis
 
@@ -412,28 +412,28 @@ Rules:
 - [x] run `cargo clippy --workspace --all-targets -- -D warnings`
 - [x] run `cargo test --workspace`
 - [x] run `cargo build --release` and record the binary-size delta against the Phase 0 baseline
-- [ ] run a manual fixture-repo walkthrough covering ask, trace path confidence, docs report, wiki, HTML, guard nudge, MCP config ingest, and community stability across two detections
-- [ ] update `README.md`, `docs/architecture.md`, `CHANGELOG.md`, and `packages/atlas-cli/skill-data/` for every shipped surface
-- [ ] regenerate `MCP_TOOLS.md` through the existing descriptor flow and verify no hand-edited drift
+- [x] run a manual fixture-repo walkthrough covering ask, trace path confidence, docs report, wiki, HTML, guard nudge, MCP config ingest, and community stability across two detections
+- [x] update `README.md`, `docs/architecture.md`, `CHANGELOG.md`, and `packages/atlas-cli/skill-data/` for every shipped surface
+- [x] regenerate `MCP_TOOLS.md` through the existing descriptor flow and verify no hand-edited drift
 
 #### Patch completion criteria
 
-- [ ] `atlas ask` answers deterministically with refusal and exit-code semantics while `query_graph` output stays byte-stable
-- [ ] `trace_calls --to` reports weakest-hop path confidence and prefers the best-evidenced equal-length route
-- [ ] Markdown citations resolve to `References` edges and ambiguous citations never guess
-- [ ] the search guard fails open, never blocks by default, and emits only sanitized text
-- [ ] consecutive community detections on an unchanged graph are identical in ids, names, and labels
-- [ ] rationale is captured, redacted before truncation, searchable, and linked to decisions
-- [ ] MCP config ingestion never exposes env var values and links shared dependencies across configs
-- [ ] a single-language extractor revision bump re-extracts only that language's files
-- [ ] `atlas status` reports coverage, freshness commit, and confidence mix
-- [ ] report, wiki, and HTML artifacts are deterministic, sanitized, and hook-refreshable
-- [ ] `atlas benchmark` produces a local ledger and ask retrieval has a CI-guarded accuracy floor
-- [ ] SQL parses via external profile, SCIP imports via the plugin-protocol example, and ambiguous extensions are aliasable
-- [ ] every non-dry-run build and update creates a quick-check-verified `worldtree.db` backup and fails closed when it cannot
-- [ ] `atlas backup`, keep-2 rotation (hard cap 2), doctor inventory, and `.atlas/.gitignore` `backups/` rules ship together
-- [ ] `cargo fmt`, `cargo clippy`, and workspace tests pass with the binary-size delta recorded
-- [ ] README, architecture docs, CHANGELOG, skill-data, and regenerated `MCP_TOOLS.md` match the shipped surfaces
+- [x] `atlas ask` answers deterministically with refusal and exit-code semantics while `query_graph` output stays byte-stable
+- [x] `trace_calls --to` reports weakest-hop path confidence and prefers the best-evidenced equal-length route
+- [x] Markdown citations resolve to `References` edges and ambiguous citations never guess
+- [x] the search guard fails open, never blocks by default, and emits only sanitized text
+- [x] consecutive community detections on an unchanged graph are identical in ids, names, and labels
+- [x] rationale is captured, redacted before truncation, searchable, and linked to decisions
+- [x] MCP config ingestion never exposes env var values and links shared dependencies across configs
+- [x] a single-language extractor revision bump re-extracts only that language's files
+- [x] `atlas status` reports coverage, freshness commit, and confidence mix
+- [x] report, wiki, and HTML artifacts are deterministic, sanitized, and hook-refreshable
+- [x] `atlas benchmark` produces a local ledger and ask retrieval has a CI-guarded accuracy floor
+- [x] SQL parses via external profile, SCIP imports via the plugin-protocol example, and ambiguous extensions are aliasable
+- [x] every non-dry-run build and update creates a quick-check-verified `worldtree.db` backup and fails closed when it cannot
+- [x] `atlas backup`, keep-2 rotation (hard cap 2), doctor inventory, and `.atlas/.gitignore` `backups/` rules ship together
+- [x] `cargo fmt`, `cargo clippy`, and workspace tests pass with the binary-size delta recorded
+- [x] README, architecture docs, CHANGELOG, skill-data, and regenerated `MCP_TOOLS.md` match the shipped surfaces
 
 ---
 

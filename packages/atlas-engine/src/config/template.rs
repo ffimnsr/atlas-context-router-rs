@@ -592,6 +592,14 @@ impl Config {
         lines.push("# timeout_ms = 30000".to_owned());
         lines.push("# max_response_bytes = 1048576".to_owned());
         lines.push(String::new());
+        lines.push(
+            "# Map extra extensions onto a registered built-in or external language.".to_owned(),
+        );
+        lines.push("# Keys are bare extensions without the leading dot.".to_owned());
+        lines.push("# [parsers.extension_language]".to_owned());
+        lines.push("# tmpl = \"rust\"".to_owned());
+        lines.push("# jsx = \"javascript\"".to_owned());
+        lines.push(String::new());
 
         lines.extend(render_section(
             "memory",

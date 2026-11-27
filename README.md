@@ -667,6 +667,63 @@ Notes:
 - Compiling or loading a grammar executes code from configured paths — treat
   grammar sources and plugin commands as trusted local configuration.
 
+### SQL schema profile
+
+SQL is an opt-in external profile and links no grammar or database client:
+
+```toml
+[[parsers.external]]
+extractor = "sql"
+```
+
+Tables and views become `Struct` nodes, table columns become `Variable` nodes
+with `Contains` edges, and foreign keys plus routine reads/writes become
+`References` edges tiered `sql_table`. The default registry still rejects
+`.sql`; run `atlas doctor` after enabling the profile to confirm coverage.
+
+### Extension aliases
+
+Map variant extensions onto an already registered language:
+
+```toml
+[parsers.extension_language]
+tmpl = "rust"
+mts = "typescript"
+zsh = "bash"   # requires [[parsers.external]] extractor = "bash"
+
+[[parsers.external]]
+extractor = "bash"
+```
+
+Aliases are normalized, cannot shadow a different language's extension, and
+flow through classification, registry dispatch, coverage, and `parser_key`
+cache reuse. `atlas doctor` prints ready-to-paste snippets for the top
+unclassified extensions with a known language owner.
+
+### SCIP plugin adapter
+
+`atlas-scip-plugin` is a documented example adapter that converts
+`scip print --json` output to the `atlas-parser.v1` parser-plugin protocol:
+
+```toml
+[[parsers.external]]
+language_name = "scip"
+extensions = ["rs", "ts", "py"]
+command = "atlas-scip-plugin"
+args = ["--scip", "index.scip.json"]
+```
+
+See [docs/EXTENDED-INGEST.md](docs/EXTENDED-INGEST.md) for mapping rules,
+limitations, and the deferred live-Postgres dependency decision.
+
+### MCP config ingestion
+
+`.mcp.json`, `claude_desktop_config.json`, `mcp.json`, and `mcp_servers.json`
+are parsed automatically. Atlas indexes server modules, command/package
+imports, and env-var names as shared global nodes. Env values and server args
+are never read into graph rows; malformed or oversize configs follow the normal
+parse-error path.
+
 Search graph nodes:
 
 ```bash
@@ -741,6 +798,39 @@ atlas ask "auth token refresh" --seed src/auth.rs --json
 
 Exit codes are scoped to this command: `0` answer, `3` ambiguous refusal (question exactly matches two or more node names; candidates are listed), `4` no match. `query_graph` keeps its exact-symbol contract; use `ask_graph` over MCP for the same behavior.
 
+Set `[search] query_log_path` to opt into metadata-only JSONL records for `ask` and `query_graph` calls; payload bodies are never recorded. The `file_synopsis` postprocess stage attaches a deterministic one-sentence synopsis to file nodes, surfaced in `ask` file lines and `get_context` file targets.
+
+## Graph evidence and path confidence
+
+Every edge carries a provenance label derived at read time from its existing `confidence` and `confidence_tier`: `extracted`, `inferred`, or `ambiguous`. Duplicate `(source, target, kind)` rows fold into one winner plus up to eight bounded `also_seen` evidence entries. `atlas status` and `list_graph_stats` report a `confidence_mix` with per-tier counts (`extracted`/`inferred`/`ambiguous`).
+
+`atlas trace --to` chooses the best-evidenced equal-length shortest route and prints `Path confidence: <label> (weakest hop N: <relation>, score S)`, with `routes_considered` and `routes_capped` in JSON output. When no path is found, the hint suggests `--direction both`.
+
+## Generated docs and artifacts
+
+```bash
+atlas docs report                              # .atlas/docs/ARCHITECTURE_REPORT.md
+atlas docs wiki                                # community-*.md plus index.md
+atlas docs export --format html --output graph.html
+```
+
+Report and wiki output is deterministic for a fixed graph and `--timestamp` override, sanitizes every label, and includes coverage, god nodes, cross-community connections, import cycles, and a community table with labels and signatures. HTML export is one self-contained `graph.html` with inline JS, community colors, click-to-filter, and a 5,000-node default cap that switches to an aggregated community view above the cap. Set `[hooks] refresh_docs = true` to regenerate report, wiki, and diagrams after commit/merge.
+
+## Coverage and freshness
+
+`atlas status` and `atlas doctor` report `files_scanned`, `files_represented`, a one-line coverage verdict, and the top unclassified extensions. Status also reports `built_at_commit` plus a compare hint when HEAD moved, per-language extractor revisions, and the number of files the next build will re-extract. Node-count figures use the shared structural-node predicate, so File/Import/Package scaffolding does not inflate community or insight totals.
+
+## Search guard
+
+The installed hook runner can nudge an agent toward `atlas ask` before a broad `Grep` or grep/rg Bash search, or show a file's top symbols before a raw file read:
+
+```toml
+[hooks]
+search_guard = "nudge"   # off | nudge | strict
+```
+
+`nudge` is the default and never blocks. `strict` denies only the first Read/Grep of indexed, fresh code once per session and then downgrades to a nudge. Every guard error path fails open; hints are sanitized, capped, skipped for out-of-project and `.atlas/` targets, and softened when the graph is stale.
+
 ## Backups and restore
 
 Every non-dry-run `atlas build` and `atlas update` takes an online, WAL-safe snapshot of `.atlas/worldtree.db` before writing, then runs `PRAGMA quick_check` on the copy. Backup or quick-check failure aborts the run; `--no-backup` skips the snapshot explicitly.
@@ -779,7 +869,7 @@ atlas trace build_graph --edge-kind calls --edge-kind implements
 atlas --json trace build_graph --direction down
 ```
 
-`--direction` accepts `down` (default), `up`, or `both`; `--edge-kind` is repeatable; `--depth` (default 3) and `--max-nodes` (default 200) bound the trace. `FROM` and `--to` accept a symbol name or qualified name; ambiguous names return candidates.
+`--direction` accepts `down` (default), `up`, or `both`; `--edge-kind` is repeatable; `--depth` (default 3) and `--max-nodes` (default 200) bound the trace. `FROM` and `--to` accept a symbol name or qualified name; ambiguous names return candidates. Path output includes the weakest-hop confidence line described in [Graph evidence and path confidence](#graph-evidence-and-path-confidence).
 
 ## Context Engine (`atlas context`)
 

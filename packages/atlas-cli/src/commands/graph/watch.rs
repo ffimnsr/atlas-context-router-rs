@@ -31,6 +31,7 @@ pub fn run_watch(cli: &Cli) -> Result<()> {
     )
     .context("cannot start watch runner")?
     .with_external_parsers(engine_config.parsers.external.clone())
+    .with_extension_language(engine_config.parsers.extension_language.clone())
     .with_backup_policy(batch_backup_policy(&engine_config));
 
     // One backup at watch start, after the watcher is subscribed so a file

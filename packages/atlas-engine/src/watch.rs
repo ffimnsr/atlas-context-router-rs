@@ -18,7 +18,7 @@
 //! - 28.3: change detection — detect create/modify/delete/rename; normalize
 //!   duplicate event bursts; keep rename consistent with batch-update semantics.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -463,6 +463,8 @@ pub struct WatchRunner {
     pub batch_size: usize,
     /// External parsers forwarded to every incremental update batch.
     external_parsers: Vec<ExternalParserConfig>,
+    /// Extension-to-language aliases forwarded to every update batch.
+    extension_language: BTreeMap<String, String>,
     /// Per-batch backup policy; disabled unless `backup_watch_batches` is on.
     backup: crate::backup::BackupPolicy,
     /// Accumulated statistics updated after every batch.
@@ -489,6 +491,7 @@ impl WatchRunner {
             debounce,
             batch_size,
             external_parsers: Vec::new(),
+            extension_language: BTreeMap::new(),
             backup: crate::backup::BackupPolicy::disabled(),
             state: WatchState::default(),
         })
@@ -497,6 +500,12 @@ impl WatchRunner {
     /// Forward `[parsers.external]` entries into every watch update batch.
     pub fn with_external_parsers(mut self, configs: Vec<ExternalParserConfig>) -> Self {
         self.external_parsers = configs;
+        self
+    }
+
+    /// Forward `[parsers] extension_language` aliases into every batch.
+    pub fn with_extension_language(mut self, aliases: BTreeMap<String, String>) -> Self {
+        self.extension_language = aliases;
         self
     }
 
@@ -566,8 +575,13 @@ impl WatchRunner {
         let started = Instant::now();
         let mut error_messages: Vec<String> = Vec::new();
 
-        let opts =
-            update_options_for_batch(&plan, self.batch_size, &self.external_parsers, &self.backup);
+        let opts = update_options_for_batch(
+            &plan,
+            self.batch_size,
+            &self.external_parsers,
+            &self.extension_language,
+            &self.backup,
+        );
 
         let (nodes_updated, errors) =
             match crate::run_metrics::update_graph(&self.repo_root, &self.db_path, &opts) {
@@ -605,6 +619,7 @@ fn update_options_for_batch(
     plan: &WatchBatchPlan,
     batch_size: usize,
     external_parsers: &[ExternalParserConfig],
+    extension_language: &BTreeMap<String, String>,
     backup: &crate::backup::BackupPolicy,
 ) -> crate::update::UpdateOptions {
     crate::update::UpdateOptions {
@@ -616,6 +631,7 @@ fn update_options_for_batch(
         source_repo_id: None,
         namespace_qualified_names: false,
         external_parsers: external_parsers.to_vec(),
+        extension_language: extension_language.clone(),
         backup: *backup,
     }
 }
@@ -707,14 +723,21 @@ mod tests {
             recovery_mode: WatchRecoveryMode::EventBatch,
         };
 
-        let opts =
-            update_options_for_batch(&plan, 7, &configs, &crate::backup::BackupPolicy::disabled());
+        let aliases = BTreeMap::from([("tmpl".to_owned(), "rust".to_owned())]);
+        let opts = update_options_for_batch(
+            &plan,
+            7,
+            &configs,
+            &aliases,
+            &crate::backup::BackupPolicy::disabled(),
+        );
         assert_eq!(opts.batch_size, 7);
         assert_eq!(opts.external_parsers.len(), 1);
         assert_eq!(
             opts.external_parsers[0].extractor,
             Some(ExternalExtractor::Php)
         );
+        assert_eq!(opts.extension_language, aliases);
     }
 
     fn watcher_for_root(root: &Path) -> FileWatcher {

@@ -439,6 +439,12 @@ pub fn run_doctor(cli: &Cli) -> Result<()> {
         } else {
             CheckResult::fail("offloaded_language_support", check.detail, check.issue_code)
         });
+        if let Some(suggestion) = super::doctor_offloaded::alias_suggestions(files, &registry) {
+            checks.push(CheckResult::pass(
+                "parser_alias_suggestions",
+                format!("known unclassified extensions: {suggestion}"),
+            ));
+        }
     }
 
     let graph_freshness = if db_exists {
@@ -628,6 +634,11 @@ pub fn run_doctor(cli: &Cli) -> Result<()> {
             .as_ref()
             .map(|config| config.parsers.external.as_slice())
             .unwrap_or(&[]);
+        let empty_aliases = std::collections::BTreeMap::new();
+        let extension_language = loaded_config
+            .as_ref()
+            .map(|config| &config.parsers.extension_language)
+            .unwrap_or(&empty_aliases);
         let check = atlas_engine::doctor::parser_fingerprint_check(
             &store,
             &source_repo_id,
@@ -653,6 +664,7 @@ pub fn run_doctor(cli: &Cli) -> Result<()> {
             &store,
             &source_repo_id,
             external_parsers,
+            extension_language,
         )
         .unwrap_or_default();
         checks.push(CheckResult::pass("coverage", coverage.verdict()));
