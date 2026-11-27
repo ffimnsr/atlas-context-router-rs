@@ -1,5 +1,6 @@
 # Ignore environment variable files
 .env
+.env.local
 
 # Ignore all markdown files except README.md and ISSUES.md
 *.md

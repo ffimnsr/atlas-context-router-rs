@@ -9,6 +9,7 @@ state is never opened.
 Suites
     locomo        LOCOMO recall@10 + optional QA accuracy (graphify metric)
     longmemeval   LongMemEval-S needle recall + optional QA accuracy
+    personamem    PersonaMem 32k session recall + optional MCQ accuracy
     crosstool     ERPNext cross-tool key-fact coverage (ours, graphify-style)
     codegraph     edge precision/recall/F1 vs codegraph-bench SCIP truth
     rag           Qasper / FinanceBench RAG metrics (OpenViking style)

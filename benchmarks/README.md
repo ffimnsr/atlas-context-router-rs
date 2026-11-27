@@ -288,7 +288,9 @@ python3 benchmarks/benchmark.py run --suite crosstool --verify-anchors \
     --crosstool-repo /tmp/erpnext
 ```
 
-Unresolved globs are listed so the data file can be corrected first.
+Unresolved globs and missing symbol anchors are listed so the data file can be
+corrected first. A symbol anchor must appear in one of the files matched by its
+glob; a retrieved file alone does not satisfy a fact that requires a function.
 
 ## codegraph truth keys
 

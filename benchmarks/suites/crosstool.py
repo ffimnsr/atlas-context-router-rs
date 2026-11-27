@@ -120,35 +120,70 @@ def _harvest(record: dict[str, Any], files: list[str],
 
 
 def fact_covered(fact: dict[str, Any], hits: dict[str, list[str]]) -> bool:
+    """True when one anchor matches all of its constraints.
+
+    Multiple anchors are OR alternatives. A single anchor with both ``file``
+    and ``symbol`` requires both: a retrieved file alone must not satisfy a
+    fact whose required function lives elsewhere.
+    """
     for anchor in fact.get("anchors", []):
         glob = anchor.get("file", "")
         symbol = anchor.get("symbol")
-        if glob and any(fnmatch.fnmatch(f, glob) for f in hits["files"]):
+        file_ok = (not glob
+                   or any(fnmatch.fnmatch(f, glob) for f in hits["files"]))
+        if not file_ok:
+            continue
+        if not symbol:
             return True
-        if symbol:
-            wanted = symbol.lower()
-            if any(wanted in s.lower() for s in hits["symbols"]):
-                return True
-            # Symbol may only appear inside a qualified name string.
-            if any(fnmatch.fnmatch(f, glob or "*") and wanted in f.lower()
-                   for f in hits["files"]):
-                return True
+        wanted = symbol.lower()
+        if any(wanted in s.lower() for s in hits["symbols"]):
+            return True
+        # Symbol may only appear inside a qualified-name string harvested from
+        # a file path.
+        if glob and any(fnmatch.fnmatch(f, glob) and wanted in f.lower()
+                        for f in hits["files"]):
+            return True
     return False
 
 
 def verify_anchors(spec: dict[str, Any], repo: str) -> dict[str, Any]:
-    """Check every anchor glob resolves to >=1 file in the clone."""
+    """Check anchor globs resolve and symbol anchors appear in a matched file."""
     repo_files = _walk_repo(repo)
     unresolved: list[dict[str, Any]] = []
     for question in spec["questions"]:
         for fact in question["key_facts"]:
             for anchor in fact["anchors"]:
                 glob = anchor.get("file", "")
-                if glob and not any(fnmatch.fnmatch(f, glob)
-                                    for f in repo_files):
+                symbol = anchor.get("symbol")
+                matches = [f for f in repo_files
+                           if not glob or fnmatch.fnmatch(f, glob)]
+                if glob and not matches:
                     unresolved.append({"question": question["id"],
-                                       "fact": fact["id"], "glob": glob})
+                                       "fact": fact["id"], "glob": glob,
+                                       "kind": "glob"})
+                    continue
+                if symbol and glob and not any(
+                        _file_contains_symbol(repo, rel, symbol)
+                        for rel in matches):
+                    unresolved.append({"question": question["id"],
+                                       "fact": fact["id"], "glob": glob,
+                                       "symbol": symbol, "kind": "symbol"})
     return {"checked": len(repo_files), "unresolved": unresolved}
+
+
+def _file_contains_symbol(repo: str, rel: str, symbol: str,
+                          max_bytes: int = 2_000_000) -> bool:
+    path = os.path.join(repo, rel)
+    try:
+        if os.path.getsize(path) > max_bytes:
+            return False
+        with open(path, errors="ignore") as handle:
+            text = handle.read()
+    except OSError:
+        return False
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])")
+    return bool(pattern.search(text))
 
 
 def _walk_repo(repo: str, cap: int = 60_000) -> list[str]:
@@ -239,7 +274,7 @@ def agent_coverage(cli_repo: str, cli_db: str, ctx: dict[str, Any],
     with McpSession(binary=binary, repo=cli_repo, db=cli_db,
                      timeout_s=60) as session:
         def dispatch(name: str, arguments: dict[str, Any]) -> str:
-            tool = session.find_tool(name)
+            tool = resolve_tool(session, name)
             if tool is None:
                 raise RuntimeError(
                     f"tool {name} not in server list: {session.tool_names()}")
@@ -278,12 +313,24 @@ _MCP_TOOL_ALIASES = {
 }
 
 
+def resolve_tool(session: McpSession, name: str) -> dict[str, Any] | None:
+    """Map an agent-facing tool name onto the server registry.
+
+    The LLM sees ``atlas_*`` aliases while the MCP server exposes canonical
+    names such as ``query_graph``; accept either shape if the server happens
+    to list it directly.
+    """
+    target = _MCP_TOOL_ALIASES.get(name, name)
+    return session.find_tool(target) or session.find_tool(name)
+
+
 def _map_tool_args(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     target = _MCP_TOOL_ALIASES.get(name, name)
     text = arguments.get("text") or arguments.get("query") or arguments.get("from")
     args: dict[str, Any] = {}
     if target == "query_graph":
-        args = {"text": str(text), "limit": int(arguments.get("limit", 20)),
+        args = {"text": str(text),
+                "limit": int(arguments.get("limit") or 20),
                 "include_files": True}
     elif target == "get_context":
         args = {"target": {"kind": "query", "query": str(text)}}

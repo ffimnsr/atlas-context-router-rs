@@ -97,7 +97,7 @@
         {
           "id": "f2",
           "fact": "The movement is recorded as Stock Ledger Entries via the stock ledger machinery (make_sl_entries).",
-          "anchors": [{"file": "erpnext/stock/doctype/stock_ledger_entry/*.py", "symbol": "make_sl_entries"}]
+          "anchors": [{"file": "erpnext/stock/stock_ledger.py", "symbol": "make_sl_entries"}]
         },
         {
           "id": "f3",

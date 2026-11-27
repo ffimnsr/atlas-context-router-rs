@@ -203,10 +203,10 @@ class AtlasCli:
 
     def query_json(self, text: str, limit: int = 20,
                    extra: list[str] | None = None) -> CliResult:
-        args = ["query", "--json", "--text", text, "--limit", str(limit),
+        args = ["query", "--json", text, "--limit", str(limit),
                 *(extra or [])]
         return self.run(args)
 
     def context_json(self, query: str, extra: list[str] | None = None) -> CliResult:
-        args = ["context", "--json", "--query", query, *(extra or [])]
+        args = ["context", "--json", query, *(extra or [])]
         return self.run(args)
