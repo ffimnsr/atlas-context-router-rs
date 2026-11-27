@@ -1,0 +1,127 @@
+{
+  "suite": "crosstool-erpnext",
+  "note": "Modeled on graphify's ERPNext cross-tool suite (BENCHMARKS.md): graded questions on a ~1M-LOC production repo, scored by key-fact coverage. Key facts and anchors are ours, written against frappe/erpnext version-15 doctype conventions. Anchor globs are file paths; symbol anchors are checked against retrieved node names. Run with --verify-anchors to confirm every glob resolves in the pinned clone before trusting a score.",
+  "repo": {
+    "url": "https://github.com/frappe/erpnext",
+    "default_ref": "version-15"
+  },
+  "questions": [
+    {
+      "id": "q1-sales-invoice-ledgers",
+      "question": "When a Sales Invoice is submitted in ERPNext, which ledger entries does the system create, and which function in which module performs the general ledger posting?",
+      "queries": ["make_gl_entries", "sales_invoice gl entries", "general_ledger posting"],
+      "key_facts": [
+        {
+          "id": "f1",
+          "fact": "Submitting a Sales Invoice creates General Ledger (GL Entry) records for the invoice.",
+          "anchors": [{"file": "erpnext/accounts/doctype/sales_invoice/sales_invoice.py"}]
+        },
+        {
+          "id": "f2",
+          "fact": "The GL entries are posted by make_gl_entries in the accounts general_ledger module.",
+          "anchors": [{"file": "erpnext/accounts/general_ledger.py", "symbol": "make_gl_entries"}]
+        },
+        {
+          "id": "f3",
+          "fact": "The Sales Invoice controller wires posting through its own module (erpnext/accounts/doctype/sales_invoice), not through the selling module.",
+          "anchors": [{"file": "erpnext/accounts/doctype/sales_invoice/*.py"}]
+        }
+      ]
+    },
+    {
+      "id": "q2-taxes-and-totals",
+      "question": "Which ERPNext controller computes item-level taxes and the grand total for selling documents, and which method on that controller is the entry point?",
+      "queries": ["calculate_taxes_and_totals", "taxes_and_totals", "grand_total compute_taxes"],
+      "key_facts": [
+        {
+          "id": "f1",
+          "fact": "The shared controller erpnext/controllers/taxes_and_totals.py owns tax and total computation for selling documents.",
+          "anchors": [{"file": "erpnext/controllers/taxes_and_totals.py"}]
+        },
+        {
+          "id": "f2",
+          "fact": "calculate_taxes_and_totals is the entry method that fills taxable values and the grand total.",
+          "anchors": [{"file": "erpnext/controllers/taxes_and_totals.py", "symbol": "calculate_taxes_and_totals"}]
+        },
+        {
+          "id": "f3",
+          "fact": "Selling doctypes (for example Sales Order and Quotation) reuse this controller instead of re-implementing tax math.",
+          "anchors": [{"file": "erpnext/selling/doctype/sales_order/sales_order.py"}, {"file": "erpnext/selling/doctype/quotation/quotation.py"}]
+        }
+      ]
+    },
+    {
+      "id": "q3-permission-hooks",
+      "question": "Where does ERPNext register doctype permission hooks, and which hook names does it use to apply them?",
+      "queries": ["permission_query_conditions", "has_permission", "erpnext hooks"],
+      "key_facts": [
+        {
+          "id": "f1",
+          "fact": "The app-level hooks file erpnext/hooks.py registers ERPNext's permission hooks.",
+          "anchors": [{"file": "erpnext/hooks.py"}]
+        },
+        {
+          "id": "f2",
+          "fact": "The hook names used are permission_query_conditions and has_permission.",
+          "anchors": [{"file": "erpnext/hooks.py", "symbol": "permission_query_conditions"}]
+        }
+      ]
+    },
+    {
+      "id": "q4-payment-entry-reconciliation",
+      "question": "When a Payment Entry is submitted against an invoice, what does the Payment Entry store to link the payment to the invoice, and which module owns reconciling such payments?",
+      "queries": ["payment_entry references", "payment_reconciliation", "reference_doctype reference_name"],
+      "key_facts": [
+        {
+          "id": "f1",
+          "fact": "A Payment Entry links to the invoice through its references (reference_doctype and reference_name).",
+          "anchors": [{"file": "erpnext/accounts/doctype/payment_entry/payment_entry.py"}]
+        },
+        {
+          "id": "f2",
+          "fact": "Reconciliation of payments against invoices lives in the payment_reconciliation module under accounts.",
+          "anchors": [{"file": "erpnext/accounts/doctype/payment_reconciliation/payment_reconciliation.py"}]
+        }
+      ]
+    },
+    {
+      "id": "q5-stock-reconciliation-ledger",
+      "question": "How does a Stock Reconciliation change inventory in ERPNext, and which ledger records the resulting stock movement?",
+      "queries": ["stock_reconciliation", "make_sl_entries", "stock_ledger_entry sle"],
+      "key_facts": [
+        {
+          "id": "f1",
+          "fact": "Stock Reconciliation is handled by erpnext/stock/doctype/stock_reconciliation and adjusts inventory to snapshot values.",
+          "anchors": [{"file": "erpnext/stock/doctype/stock_reconciliation/stock_reconciliation.py"}]
+        },
+        {
+          "id": "f2",
+          "fact": "The movement is recorded as Stock Ledger Entries via the stock ledger machinery (make_sl_entries).",
+          "anchors": [{"file": "erpnext/stock/doctype/stock_ledger_entry/*.py", "symbol": "make_sl_entries"}]
+        },
+        {
+          "id": "f3",
+          "fact": "Serial and batch quantities are validated through the serial-and-batch bundle module in the same stock package.",
+          "anchors": [{"file": "erpnext/stock/doctype/serial_and_batch_bundle/serial_and_batch_bundle.py"}]
+        }
+      ]
+    },
+    {
+      "id": "q6-bom-explosion",
+      "question": "When a production document consumes a BOM, which manufacturing module explodes the BOM into its component items?",
+      "queries": ["bom explosion", "production_plan bom items", "get_bom_items"],
+      "key_facts": [
+        {
+          "id": "f1",
+          "fact": "BOM definition and helpers live in erpnext/manufacturing/doctype/bom.",
+          "anchors": [{"file": "erpnext/manufacturing/doctype/bom/bom.py"}]
+        },
+        {
+          "id": "f2",
+          "fact": "Production planning material requests from BOM explosion through the production_plan module in the same manufacturing app.",
+          "anchors": [{"file": "erpnext/manufacturing/doctype/production_plan/production_plan.py"}]
+        }
+      ]
+    }
+  ]
+}

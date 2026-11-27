@@ -1,0 +1,182 @@
+# Atlas external benchmark harness
+
+Reproducible performance and accuracy measurement for Atlas against the
+public benchmarks used by comparable systems (graphify, codegraph-bench,
+OpenViking RAG, LongMemEval/LOCOMO). Stdlib-only Python; drives the
+installed `atlas` binary through its CLI and MCP stdio server.
+
+Every run is isolated: suites pass `--repo` and `--db` pointing at scratch
+checkouts and scratch databases under `benchmarks/.work/`. The developer's
+`.atlas/` state is never opened or rebuilt.
+
+## Quick start
+
+```bash
+cd <repo root>
+
+# 1. fetch datasets (downloaded into benchmarks/datasets/, gitignored)
+python3 benchmarks/benchmark.py datasets --dataset locomo
+python3 benchmarks/benchmark.py datasets --dataset longmemeval_s
+
+# 2. deterministic suites (no LLM, no API keys)
+python3 benchmarks/benchmark.py run --suite locomo --n 300
+python3 benchmarks/benchmark.py run --suite longmemeval --n 50
+python3 benchmarks/benchmark.py run --suite perf --perf-repo /tmp/requests-clone
+
+# 3. QA accuracy needs one OpenAI-compatible model for reader + judge
+export ATLAS_BENCH_LLM_BASE_URL=https://api.moonshot.ai/v1
+export ATLAS_BENCH_LLM_API_KEY=...
+python3 benchmarks/benchmark.py run --suite locomo --n 300 --with-qa \
+    --llm-model kimi-k2.6 --judge-model kimi-k2.6
+
+# 4. codegraph accuracy needs a truth key from codegraph-bench + matching checkout
+python3 benchmarks/benchmark.py run --suite codegraph \
+    --codegraph-repo /tmp/django --truth-dir ~/codegraph-bench/bench/truth/django \
+    --exclude-tests
+
+# 5. everything whose prerequisites exist
+python3 benchmarks/benchmark.py run --suite all
+```
+
+Results land in `benchmarks/results/run-<UTC timestamp>/` as one JSON ledger
+per suite plus `summary.json` with headline metrics.
+
+## Suites and what they scrutinize
+
+| Suite | Mirrors | Metrics | LLM needed |
+| --- | --- | --- | --- |
+| `locomo` | graphify LOCOMO rows; OpenViking RAG LOCOMO | recall@10; QA coverage accuracy; token-F1 | only for QA |
+| `longmemeval` | graphify LongMemEval-S row | needle-session recall@k; QA accuracy (judge) | only for QA |
+| `crosstool` | graphify ERPNext cross-tool (n=6) | key-fact coverage `(covered + 0.5*partial)/total`; grep baseline; optional MCP agent mode | only agent mode |
+| `codegraph` | codegraph-bench B1 | edge precision/recall/F1 per relation (calls, imports, imports_from, heritage) + micro | no |
+| `rag` | OpenViking RAG (Qasper, FinanceBench) | retrieval latency; token-F1; judge accuracy 0-4 normalized | only for QA |
+| `perf` | codegraph-bench B2/B3/B3b | build time + peak RSS + graph size; query/context p50/p95; incremental update time; drift vs fresh rebuild (edges missing/extra); MCP tool latency | no |
+
+Published reference points (vendor-run, not directly comparable; read as
+orientation only):
+
+- graphify v8: LOCOMO recall@10 0.497 (bm25 0.362, mem0 0.048), QA 45.3%,
+  LongMemEval-S 76%, ERPNext cross-tool 82.0% vs grep baseline 70.8%.
+- codegraph-bench B1 (SCIP truth): F1 on hand-written code 55.8-94.9 across
+  the four tools and nine repos; build times 9 s - 1,880 s; incremental
+  consistency reported as "edges missing vs fresh build".
+- OpenViking RAG: LOCOMO sample 80 QAs - F1 0.254, recall 0.592, accuracy
+  2.4/4; FinanceBench 12 QAs - F1 0.224, recall 0.694, accuracy 2.5/4.
+
+## Fairness rules
+
+Same rules as graphify's harness, kept so numbers stay auditable:
+
+- One model plays every LLM role (reader and judge share
+  `--llm-model` unless `--judge-model` overrides).
+- Deterministic by default: without `--with-qa` nothing calls a model and
+  nothing needs a key. Ingest into Atlas memory costs zero LLM credits.
+- Fixed sample: locomo n=300 and longmemeval n=50, seed 42, matching the
+  graphify sample sizes.
+- Every run writes a per-suite JSON ledger including token usage when LLM
+  steps ran; datasets record sha256 in `MANIFEST.json`.
+- Retrieval runs lexical (`atlas memory recall`) unless `--hybrid` is
+  passed, which requires an embedding backend configured for the scratch
+  repo. Report the flag alongside any number.
+
+## Datasets
+
+| Dataset | Fetch | Layout produced |
+| --- | --- | --- |
+| LOCOMO | snap-research/LOCOMO | `datasets/locomo/locomo10.json` |
+| LongMemEval-S | HF xiaowu0162/LongMemEval | `datasets/longmemeval/LongMemEval_S.json` |
+| Qasper | allenai/qasper (S3 zip) | `datasets/qasper/qasper-train-dev.json` |
+| FinanceBench | patronus-ai/financebench | `datasets/financebench/financebench_open_source.jsonl` |
+
+Datasets are never redistributed (same policy as graphify and OpenViking);
+`benchmark.py datasets` downloads them and records url + sha256. If a URL
+moves, the error prints the manual layout to produce.
+
+## crosstool question set
+
+`data/crosstool_erpnext.json` is our own graded set of six cross-tool
+questions on frappe/erpnext (`version-15`), modeled on graphify's ERPNext
+suite (their set is not redistributable). Every key fact carries anchors
+(file glob + optional symbol). Coverage in retrieval-first mode counts a
+fact when an anchor appears in `atlas query` / `atlas context` hits.
+
+Before trusting a score, verify the anchors resolve in the pinned clone:
+
+```bash
+python3 benchmarks/benchmark.py run --suite crosstool --verify-anchors \
+    --crosstool-repo /tmp/erpnext
+```
+
+Unresolved globs are listed so the data file can be corrected first.
+
+## codegraph truth keys
+
+`--truth-dir` expects a codegraph-bench answer key directory
+(`truth/<repo>/` with `edges.jsonl`, `files.jsonl`, `shadowed.json`), either
+downloaded from their release `data-v1` or generated with their
+`bench/make_truth.sh` (SCIP indexers). Endpoints are matched on
+`(path, name)`; kind differences are reported separately and never counted
+as missed edges, shadowed names are dropped on both sides, and
+`--exclude-tests` reproduces the "hand-written code" view.
+
+`--export-atlas-edges` writes the Atlas edge dump in their common
+`edges.jsonl` format so it can be dropped into the codegraph-bench harness
+as an adapter output.
+
+## Not automated here: external suites worth running against Atlas
+
+These are separate harnesses; recipes for wiring Atlas in:
+
+- **tau2-bench** (sierra-research/tau2-bench): agent tool-use and policy
+  compliance. Wire a custom agent (their Agent Developer Guide) whose tools
+  call `atlas serve --direct-stdio` (the `McpSession` client in
+  `lib/atlas_mcp.py` is a starting point). The `banking_knowledge` domain is
+  the retrieval-relevant cell.
+- **codegraph-bench B5a/B5b** (pipeshub-ai/codegraph-bench): SWE-bench
+  Lite/Verified file localization, no-LLM retrieval and LLM agent arms.
+  Atlas joins through the `--export-atlas-edges` dump or by re-running their
+  harness against an Atlas adapter.
+- **codegraph-bench B11/B7**: agent QA over VS Code/Django with and without
+  docs; same adapter route.
+- **ContextBench**: 500 tasks, 8 languages, official scorer; retrieval arm
+  comparable to B5c.
+- **EnterpriseRAG-Bench**: broader document RAG; use the `rag` suite
+  adapters as the Atlas retrieval path.
+
+## Verified output contract (second pass)
+
+The harness parses these exact shapes, verified against the CLI source
+(`packages/atlas-cli/src/commands/mod.rs::json_envelope` and the command
+implementations), so parsers cannot silently score zero:
+
+- every `--json` command prints `{schema_version, command, data}`;
+  the harness unwraps `data` and falls back to bracket-scan parsing;
+- `memory recall --json` rows are `results: [{memory: {body, tags, ...},
+  relevance_score, ...}]` - turn/session ids come from `tags` and the
+  `[id]` body prefix, never from top-level keys;
+- `query --json` match items are `{qn, kind, file, ...}` - symbol names are
+  derived from `qn` when `name` is absent;
+- `context --json` node rows nest the Node under `node` with
+  `file_path`/`name`, plus `files: [{path}]` and `ranked_symbols:
+  [{qn, reason, distance}]`;
+- `codegraph` skips Atlas import edges that target Import scaffolding nodes
+  and counts them (`atlas_import_node_targets_skipped`) instead of charging
+  them to precision, matching the answer-key convention that kind-shape
+  differences are reported, not penalized.
+
+## Notes and limits
+
+- The MCP client speaks newline-delimited JSON-RPC over stdio and matches
+  tool names from `tools/list` case-insensitively; if the server rejects
+  the harness's arguments, the error names the tools it did find.
+- `perf` restores the checkout with `git checkout/clean` afterwards; never
+  point it at a checkout with uncommitted work you care about.
+- LOCOMO/LongMemEval ingest one CLI call per turn; full LOCOMO ingest is
+  minutes, not seconds. QA steps dominate wall time when `--with-qa` is on.
+- The financebench open-source jsonl may carry only row-level metadata
+  (question/answer/evidence) without full document text; the rag suite then
+  refuses to score rather than retrieve against empty bodies. Use the
+  qasper rag dataset for a runnable RAG row today.
+- Graph accuracy (`codegraph`) and agent QA (`crosstool --agent`) measure
+  different things, like the PipesHub blog stresses: report them
+  separately.
