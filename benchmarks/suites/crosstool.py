@@ -367,7 +367,9 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
         return {"suite": "crosstool", "anchor_verification":
                 verify_anchors(spec, repo)}
 
-    db = str(Path(ctx["work_dir"]) / "crosstool-worldtree.db")
+    work_dir = Path(ctx["work_dir"])
+    work_dir.mkdir(parents=True, exist_ok=True)
+    db = str(work_dir / "crosstool-worldtree.db")
     cli = AtlasCli(binary=ctx["atlas"], repo=repo, db=db,
                    timeout_s=ctx.get("timeout_s", 1800),
                    debug=ctx.get("debug", False))

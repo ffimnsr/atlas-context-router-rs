@@ -294,6 +294,27 @@ Unresolved globs and missing symbol anchors are listed so the data file can be
 corrected first. A symbol anchor must appear in one of the files matched by its
 glob; a retrieved file alone does not satisfy a fact that requires a function.
 
+ERPNext is ~4,800 tracked files. Atlas's default 30-second build budget stops
+early and leaves a degraded graph, which makes retrieval return nothing. Before
+scoring, give the scratch repo a larger build budget:
+
+```bash
+mkdir -p /tmp/erpnext/.atlas
+cat > /tmp/erpnext/.atlas/config.toml <<'EOF'
+[build]
+parse_batch_size = 512
+max_files_per_run = 50000
+max_total_bytes_per_run = 536870912
+max_file_bytes = 67108864
+max_parse_failures = 10000
+max_parse_failure_ratio = 1.0
+max_wall_time_ms = 300000
+EOF
+```
+
+Then run the suite. A complete ERPNext build produced 4,664 files,
+296,338 nodes, and 397,971 edges in the reference run.
+
 ## codegraph truth keys
 
 `--truth-dir` expects a codegraph-bench answer key directory
