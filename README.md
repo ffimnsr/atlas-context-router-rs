@@ -246,6 +246,27 @@ suites need no model or key. See
 [`benchmarks/README.md`](benchmarks/README.md) for datasets, fairness rules,
 and the verified output contract.
 
+codegraph-bench B1 edge accuracy (frozen `data-v1` truth, official scorer
+scope, 9 pinned subject repos, 2026-11-27) — full methodology in
+[`docs/PLAN-CODEGRAPH-ACCURACY.md`](docs/PLAN-CODEGRAPH-ACCURACY.md):
+
+| repo | overall F1 | calls | heritage | imports | imports_from |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| requests | 0.847 | 0.755 | 0.553 | 0.945 | 0.994 |
+| django | 0.608 | 0.430 | 0.445 | 0.984 | 0.958 |
+| excalidraw | 0.870 | 0.630 | 0.667 | 0.994 | 0.998 |
+| gin | 0.867 | 0.867 | — | — | — |
+| client-go | 0.791 | 0.791 | — | — | — |
+| spring-petclinic | 0.289 | 0.178 | 0.800 | 1.000 | — |
+| guava | 0.303 | 0.300 | 0.019 | 0.637 | — |
+| pipeshub-py | 0.699 | 0.594 | 0.692 | 0.964 | 0.940 |
+| pipeshub-ts | 0.945 | 0.811 | — | 0.999 | 0.998 |
+| **all 9 micro** | **0.674** | | | | |
+
+Reproduce with `benchmarks/scripts/codegraph_all.sh --atlas
+target/release/atlas`. The script verifies the truth checksum, checks pinned
+commits, and writes the explicit build budget the default 30 s limit needs.
+
 Latest LOCOMO reference run (2026-11-27, `target/release/atlas`, n=300, seed
 42, top-10, turn-granularity lexical recall):
 
@@ -374,7 +395,7 @@ The config file location and top-level key vary by client; consult that tool's M
 
 `atlas serve` remains a stdio MCP entrypoint for editors and agents. Repo-scoped configurations pin `--repo`, while portable configurations use `type = "stdio"`, `command = "atlas"`, `args = ["serve"]`. Atlas supports MCP `2026-07-28` and `2025-11-25`: use `server/discover` for negotiation, then send per-request `params._meta` with protocol version and client capabilities. When no repo is pinned, Atlas resolves repo context from explicit `arguments.repo_root` or launch `cwd`; it no longer depends on deprecated MCP Roots or protocol-level HTTP sessions.
 
-If a global editor configuration does not launch Atlas from the active workspace, pin a fixed repository with `--repo "$HOME/Projects/repo"`. Atlas expands leading `~`, `$HOME`, and `${HOME}` itself, so JSON argument arrays do not depend on editor or shell expansion. Relative `--repo` paths resolve from Atlas' startup working directory.
+If a global editor configuration does not launch Atlas from the active workspace, pin a fixed repository with `--repo "$HOME/Projects/repo"`. Atlas expands leading `~`, `$HOME`, and `${HOME}` itself, so JSON argument arrays do not depend on editor or shell expansion. Relative `--repo` paths resolve from Atlas' startup working directory. An explicit `--repo` path is authoritative: pointing it at a subdirectory of a larger git repository indexes that subdirectory as its own root (its own repo id and repo-relative paths). Databases built through the old git-root re-rooting for a subdirectory need one rebuild; normal root builds are unaffected.
 
 If an editor MCP client is incompatible with broker/daemon indirection, use `atlas serve --direct-stdio` to run MCP directly in launched process with no relay layer.
 

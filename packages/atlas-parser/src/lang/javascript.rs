@@ -9,8 +9,10 @@ use crate::lang::common::{
 use crate::query_helpers::{compile_static_query, run_query};
 use crate::traits::{LangParser, ParseContext};
 
-/// Bump when JavaScript/TypeScript extraction rules change; reason: initial revision.
-pub const EXTRACTOR_REVISION: u32 = 1;
+/// Bump when JavaScript/TypeScript extraction rules change; reason: r9 records
+/// class heritage, r8 default-export names, r7 export-from merge, r6 same-source
+/// imports, r5 inline `type`, r4 `import type`, r3 named-only, r2 variables.
+pub const EXTRACTOR_REVISION: u32 = 9;
 
 // ---------------------------------------------------------------------------
 // Public parser types
@@ -123,6 +125,87 @@ mod tests {
                 .iter()
                 .any(|n| n.kind == NodeKind::Class && n.name == "Greeter")
         );
+    }
+
+    #[test]
+    fn js_extracts_module_variable_and_reexport_bindings() {
+        let pf = parse_ts("export const LIMIT = 3;\nexport { f } from './a';\n");
+        assert!(
+            pf.nodes
+                .iter()
+                .any(|n| n.kind == NodeKind::Variable && n.name == "LIMIT"),
+            "module constant must be importable"
+        );
+        let reexport = pf
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Import && n.name == "./a")
+            .expect("export-from must emit an import node");
+        let bindings = reexport.extra_json["bindings"]
+            .as_array()
+            .expect("bindings array");
+        assert!(bindings.iter().any(|b| b["local"] == "f"));
+    }
+
+    #[test]
+    fn js_named_only_import_bindings_are_named_not_default() {
+        let pf = parse_ts("import { a, b } from './x';\n");
+        let import = pf
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Import)
+            .expect("import node");
+        let bindings = import.extra_json["bindings"].as_array().unwrap();
+        assert_eq!(bindings.len(), 2, "{bindings:?}");
+        assert!(
+            bindings.iter().all(|b| b["kind"] == "named"),
+            "{bindings:?}"
+        );
+        assert_eq!(bindings[0]["local"], "a");
+        assert_eq!(bindings[1]["local"], "b");
+    }
+
+    #[test]
+    fn js_type_only_import_bindings_keep_names() {
+        let pf = parse_ts("import type { A, B } from './x';\n");
+        let import = pf
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Import)
+            .expect("import node");
+        let bindings = import.extra_json["bindings"].as_array().unwrap();
+        assert_eq!(bindings.len(), 2, "{bindings:?}");
+        assert_eq!(bindings[0]["local"], "A");
+        assert_eq!(bindings[1]["local"], "B");
+        assert!(
+            bindings.iter().all(|b| b["kind"] == "named"),
+            "{bindings:?}"
+        );
+    }
+
+    #[test]
+    fn js_merges_repeated_same_source_imports() {
+        let pf = parse_ts("import { a } from './x';\nimport { b } from './x';\n");
+        let imports: Vec<&Node> = pf
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Import)
+            .collect();
+        assert_eq!(imports.len(), 1, "same source must merge into one node");
+        let bindings = imports[0].extra_json["bindings"].as_array().unwrap();
+        assert!(bindings.iter().any(|b| b["local"] == "a"), "{bindings:?}");
+        assert!(bindings.iter().any(|b| b["local"] == "b"), "{bindings:?}");
+    }
+
+    #[test]
+    fn js_records_default_export_name() {
+        let pf = parse_ts("const Spinner = () => 1;\nexport default Spinner;\n");
+        let file = pf
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::File)
+            .expect("file node");
+        assert_eq!(file.extra_json["default_export"], "Spinner");
     }
 
     #[test]

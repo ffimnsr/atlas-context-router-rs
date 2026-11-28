@@ -174,7 +174,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_offloaded_extensions_without_registered_parsers() {
+    fn bundled_extensions_have_registered_parsers() {
         let files = vec![
             Utf8PathBuf::from("src/app.php"),
             Utf8PathBuf::from("src/native.cpp"),
@@ -182,10 +182,8 @@ mod tests {
         ];
         let check = check_tracked_files(&files, &ParserRegistry::with_defaults());
 
-        assert!(!check.ok);
-        assert_eq!(check.issue_code, Some("unregistered_offloaded_language"));
-        assert!(check.detail.contains(".php (1)"), "{}", check.detail);
-        assert!(check.detail.contains(".cpp (1)"), "{}", check.detail);
+        assert!(check.ok, "all bundled languages must be registered");
+        assert_eq!(check.issue_code, None);
     }
 
     #[test]

@@ -1,211 +1,211 @@
 {
-  "edges": [
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/javascript/core.js",
-      "id": 0,
-      "kind": "imports",
-      "line": 1,
-      "source_qn": "fixtures/javascript/core.js",
-      "target_qn": "fixtures/javascript/core.js::import::./dep.js"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/javascript/core.js",
-      "id": 0,
-      "kind": "contains",
-      "line": 3,
-      "source_qn": "fixtures/javascript/core.js",
-      "target_qn": "fixtures/javascript/core.js::fn::helper"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/javascript/core.js",
-      "id": 0,
-      "kind": "contains",
-      "line": 7,
-      "source_qn": "fixtures/javascript/core.js",
-      "target_qn": "fixtures/javascript/core.js::fn::caller"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/javascript/core.js",
-      "id": 0,
-      "kind": "contains",
-      "line": 11,
-      "source_qn": "fixtures/javascript/core.js",
-      "target_qn": "fixtures/javascript/core.js::class::Greeter"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/javascript/core.js",
-      "id": 0,
-      "kind": "contains",
-      "line": 12,
-      "source_qn": "fixtures/javascript/core.js::class::Greeter",
-      "target_qn": "fixtures/javascript/core.js::method::Greeter.greet"
-    },
-    {
-      "confidence": 0.800000011920929,
-      "confidence_tier": "same_file",
-      "extra_json": {
-        "callee_name": "helper",
-        "callee_text": "helper",
-        "receiver_text": null
-      },
-      "file_path": "fixtures/javascript/core.js",
-      "id": 0,
-      "kind": "calls",
-      "line": 8,
-      "source_qn": "fixtures/javascript/core.js::fn::caller",
-      "target_qn": "fixtures/javascript/core.js::fn::helper"
-    },
-    {
-      "confidence": 0.800000011920929,
-      "confidence_tier": "same_file",
-      "extra_json": {
-        "callee_name": "caller",
-        "callee_text": "caller",
-        "receiver_text": null
-      },
-      "file_path": "fixtures/javascript/core.js",
-      "id": 0,
-      "kind": "calls",
-      "line": 13,
-      "source_qn": "fixtures/javascript/core.js::method::Greeter.greet",
-      "target_qn": "fixtures/javascript/core.js::fn::caller"
-    }
-  ],
-  "hash": "fixture-hash",
+  "path": "fixtures/javascript/core.js",
   "language": "javascript",
+  "hash": "fixture-hash",
+  "size": 217,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/javascript/core.js",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "javascript",
-      "line_end": 16,
-      "line_start": 1,
-      "modifiers": null,
       "name": "core.js",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/javascript/core.js",
-      "return_type": null
+      "file_path": "fixtures/javascript/core.js",
+      "line_start": 1,
+      "line_end": 16,
+      "language": "javascript",
+      "parent_name": null,
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
+      "id": 0,
+      "kind": "import",
+      "name": "./dep.js",
+      "qualified_name": "fixtures/javascript/core.js::import::./dep.js",
+      "file_path": "fixtures/javascript/core.js",
+      "line_start": 1,
+      "line_end": 1,
+      "language": "javascript",
+      "parent_name": "fixtures/javascript/core.js",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
       "extra_json": {
+        "source": "./dep.js",
         "bindings": [
           {
+            "local": "defaultThing",
             "imported": "default",
-            "kind": "default",
-            "local": "defaultThing"
+            "kind": "default"
           },
           {
+            "local": "helperImport",
             "imported": "helperAlias",
-            "kind": "named",
-            "local": "helperImport"
+            "kind": "named"
           }
-        ],
-        "source": "./dep.js"
-      },
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/javascript/core.js",
-      "id": 0,
-      "is_test": false,
-      "kind": "import",
-      "language": "javascript",
-      "line_end": 1,
-      "line_start": 1,
-      "modifiers": null,
-      "name": "./dep.js",
-      "params": null,
-      "parent_name": "fixtures/javascript/core.js",
-      "qualified_name": "fixtures/javascript/core.js::import::./dep.js",
-      "return_type": null
+        ]
+      }
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/javascript/core.js",
       "id": 0,
-      "is_test": false,
       "kind": "function",
-      "language": "javascript",
-      "line_end": 5,
-      "line_start": 3,
-      "modifiers": null,
       "name": "helper",
-      "params": "(value)",
-      "parent_name": "fixtures/javascript/core.js",
       "qualified_name": "fixtures/javascript/core.js::fn::helper",
-      "return_type": null
+      "file_path": "fixtures/javascript/core.js",
+      "line_start": 3,
+      "line_end": 5,
+      "language": "javascript",
+      "parent_name": "fixtures/javascript/core.js",
+      "params": "(value)",
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/javascript/core.js",
       "id": 0,
-      "is_test": false,
       "kind": "function",
-      "language": "javascript",
-      "line_end": 9,
-      "line_start": 7,
-      "modifiers": null,
       "name": "caller",
-      "params": "()",
-      "parent_name": "fixtures/javascript/core.js",
       "qualified_name": "fixtures/javascript/core.js::fn::caller",
-      "return_type": null
-    },
-    {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
       "file_path": "fixtures/javascript/core.js",
-      "id": 0,
-      "is_test": false,
-      "kind": "class",
+      "line_start": 7,
+      "line_end": 9,
       "language": "javascript",
-      "line_end": 15,
-      "line_start": 11,
-      "modifiers": null,
-      "name": "Greeter",
-      "params": null,
       "parent_name": "fixtures/javascript/core.js",
-      "qualified_name": "fixtures/javascript/core.js::class::Greeter",
-      "return_type": null
+      "params": "()",
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/javascript/core.js",
       "id": 0,
-      "is_test": false,
-      "kind": "method",
+      "kind": "class",
+      "name": "Greeter",
+      "qualified_name": "fixtures/javascript/core.js::class::Greeter",
+      "file_path": "fixtures/javascript/core.js",
+      "line_start": 11,
+      "line_end": 15,
       "language": "javascript",
-      "line_end": 14,
-      "line_start": 12,
+      "parent_name": "fixtures/javascript/core.js",
+      "params": null,
+      "return_type": null,
       "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "method",
       "name": "greet",
-      "params": "()",
-      "parent_name": "fixtures/javascript/core.js::class::Greeter",
       "qualified_name": "fixtures/javascript/core.js::method::Greeter.greet",
-      "return_type": null
+      "file_path": "fixtures/javascript/core.js",
+      "line_start": 12,
+      "line_end": 14,
+      "language": "javascript",
+      "parent_name": "fixtures/javascript/core.js::class::Greeter",
+      "params": "()",
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/javascript/core.js",
-  "size": 217
+  "edges": [
+    {
+      "id": 0,
+      "kind": "imports",
+      "source_qn": "fixtures/javascript/core.js",
+      "target_qn": "fixtures/javascript/core.js::import::./dep.js",
+      "file_path": "fixtures/javascript/core.js",
+      "line": 1,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/javascript/core.js",
+      "target_qn": "fixtures/javascript/core.js::fn::helper",
+      "file_path": "fixtures/javascript/core.js",
+      "line": 3,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/javascript/core.js",
+      "target_qn": "fixtures/javascript/core.js::fn::caller",
+      "file_path": "fixtures/javascript/core.js",
+      "line": 7,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/javascript/core.js",
+      "target_qn": "fixtures/javascript/core.js::class::Greeter",
+      "file_path": "fixtures/javascript/core.js",
+      "line": 11,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/javascript/core.js::class::Greeter",
+      "target_qn": "fixtures/javascript/core.js::method::Greeter.greet",
+      "file_path": "fixtures/javascript/core.js",
+      "line": 12,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/javascript/core.js::fn::caller",
+      "target_qn": "fixtures/javascript/core.js::fn::helper",
+      "file_path": "fixtures/javascript/core.js",
+      "line": 8,
+      "confidence": 0.800000011920929,
+      "confidence_tier": "same_file",
+      "extra_json": {
+        "callee_text": "helper",
+        "callee_name": "helper",
+        "receiver_text": null
+      }
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/javascript/core.js::method::Greeter.greet",
+      "target_qn": "fixtures/javascript/core.js::fn::caller",
+      "file_path": "fixtures/javascript/core.js",
+      "line": 13,
+      "confidence": 0.800000011920929,
+      "confidence_tier": "same_file",
+      "extra_json": {
+        "callee_text": "caller",
+        "callee_name": "caller",
+        "receiver_text": null
+      }
+    }
+  ]
 }

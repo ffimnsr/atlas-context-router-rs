@@ -19,6 +19,9 @@ use crate::traits::{LangParser, ParseContext};
 
 const BASH_QUERY: &str = include_str!("../../queries/bash.scm");
 
+/// Bump when Bash extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 pub struct BashParser {
     language: tree_sitter::Language,
 }

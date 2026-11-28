@@ -123,6 +123,8 @@ pub struct UpdateSummary {
     pub call_target_reconcile_failures: usize,
     pub mention_resolved: usize,
     pub mention_ambiguous: usize,
+    pub imports: crate::import_edges::ImportEdgeSummary,
+    pub heritage: crate::heritage::HeritageSummary,
     pub files_scanned: usize,
     pub files_represented: usize,
     pub unclassified_top_extensions: Vec<(String, usize)>,
@@ -692,6 +694,26 @@ pub fn update_graph(
     let resolved_paths: Vec<String> = all_parsed.iter().map(|pf| pf.path.clone()).collect();
     let mut call_target_reconcile_failures = 0usize;
     let mut reachability = crate::reachability::ReachabilitySummary::default();
+    let mut import_edges = crate::import_edges::ImportEdgeSummary::default();
+    if !opts.dry_run {
+        match crate::import_edges::refresh_import_edges(&mut store, repo_root, &source_repo_id) {
+            Ok(summary) => import_edges = summary,
+            Err(err) => {
+                tracing::warn!("import-edge resolution failed during update: {err:#}");
+            }
+        }
+    }
+
+    let mut heritage = crate::heritage::HeritageSummary::default();
+    if !opts.dry_run {
+        match crate::heritage::refresh_heritage_edges(&mut store, repo_root, &source_repo_id) {
+            Ok(summary) => heritage = summary,
+            Err(err) => {
+                tracing::warn!("heritage-edge resolution failed during update: {err:#}");
+            }
+        }
+    }
+
     if !resolved_paths.is_empty() && !opts.dry_run {
         match reconcile_call_targets(&mut store, repo_root, &source_repo_id, &resolved_paths) {
             Ok(reconcile) => {
@@ -770,6 +792,8 @@ pub fn update_graph(
         call_target_reconcile_failures,
         mention_resolved,
         mention_ambiguous,
+        imports: import_edges,
+        heritage,
         files_scanned: coverage.files_scanned,
         files_represented: coverage.files_represented,
         unclassified_top_extensions: coverage.unclassified_top_extensions,

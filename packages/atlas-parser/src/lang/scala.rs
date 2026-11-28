@@ -19,6 +19,9 @@ use crate::traits::{LangParser, ParseContext};
 
 const SCALA_QUERY: &str = include_str!("../../queries/scala.scm");
 
+/// Bump when Scala extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 pub struct ScalaParser {
     language: tree_sitter::Language,
 }

@@ -1,6 +1,5 @@
 use crate::cli::{Cli, Command};
 use anyhow::{Context, Result};
-use atlas_repo::find_repo_root;
 use camino::Utf8Path;
 
 use super::super::{db_path, resolve_repo};
@@ -10,8 +9,7 @@ pub fn run_watch(cli: &Cli) -> Result<()> {
     use std::time::Duration;
 
     let repo = resolve_repo(cli)?;
-    let repo_root_path =
-        find_repo_root(Utf8Path::new(&repo)).context("cannot find git repo root")?;
+    let repo_root_path = Utf8Path::new(&repo).to_owned();
     let db_path = db_path(cli, &repo);
 
     let engine_config = config::Config::load(&atlas_engine::paths::atlas_dir(&repo))?;

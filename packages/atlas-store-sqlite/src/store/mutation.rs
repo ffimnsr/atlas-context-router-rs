@@ -602,6 +602,26 @@ impl Store {
         }
     }
 
+    /// Delete every edge in `source_repo_id` whose confidence tier starts with
+    /// `prefix`. Used by derived-edge passes that re-emit their own edges on
+    /// every build so repeated runs cannot accumulate duplicates.
+    pub fn delete_edges_by_tier_prefix_for_repo(
+        &mut self,
+        source_repo_id: &str,
+        prefix: &str,
+    ) -> Result<usize> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        let pattern = format!("{prefix}%");
+        let removed = self
+            .conn
+            .execute(
+                "DELETE FROM edges WHERE source_repo_id = ?1 AND confidence_tier LIKE ?2",
+                params![source_repo_id, pattern],
+            )
+            .map_err(db_err)?;
+        Ok(removed)
+    }
+
     /// True when `path` has any graph footprint (file or node row) for
     /// `source_repo_id`. Used by incremental updates so a repeated explicit
     /// deletion of the same path reports a no-op instead of re-counting it.

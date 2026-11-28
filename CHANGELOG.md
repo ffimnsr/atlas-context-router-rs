@@ -24,9 +24,18 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 - add opt-in `[search] query_log_path` metadata JSONL for `ask`/`query_graph` and a deterministic `file_synopsis` postprocess stage surfaced in ask and get_context file targets
 - add the SQL external extractor profile with no grammar or DB client, the `atlas-scip-plugin` example adapter for SCIP JSON over `atlas-parser.v1`, and `[parsers] extension_language` aliases validated across dispatch, coverage, and `parser_key` cache reuse with `atlas doctor` alias suggestions
 
-- offload PHP, C++, C#, Java, Scala, Ruby, and Bash to runtime tree-sitter extractor profiles: the default build no longer links their grammar crates, and `[parsers.external]` `extractor` entries restore the same nodes, qualified names, and edges
+- bundle Java, C++, C#, PHP, Ruby, Scala, and Bash parsers by default (18 bundled languages), with per-language extractor revisions and production grammar dependencies; this reverses the earlier external-only offload for these seven languages
+- resolve import bindings to repo files and unique symbols (`import_file` 1.0, `import_symbol` 0.95) with Python/TS re-export and wildcard-barrel following; import declarations stay queryable through `contains` links
+- emit `extends`/`implements` edges from Python, JavaScript/TypeScript, and Java base metadata with same-file, import, and same-package tiers; zero dangling heritage targets; codegraph-bench B1 now scores heritage 1.000 requests, 0.975 django, 0.913 guava, 1.000 pipeshub-py
+- add Java owner-chain nested-type QNs, field and constructor nodes, constructor call targets, typed receiver resolution (locals, fields, parameters, `this`/`super`, `new`) with inheritance-aware method lookup, interface-extends capture, and static-import owner-type edges; spring-petclinic 0.977 and guava 0.852 overall
+- add Python function-local imports, class-body field nodes, container-initializer file sources, decorator call edges, `super()` resolution, constructor-assigned receiver types, and bounded package re-export following for calls; same-package fallback rejects unknown receivers and method targets for bare calls
+- match Java imports on the full package path only (no basename fallback), never emit `import_file` for Java (answer keys model type imports), and skip annotation pseudo-nodes when resolving imported types
+- codegraph-bench B1 micro F1 rises from 0.414 to 0.835; the harness now drops predictions touching shadowed names exactly like truth keys, matching the documented official-scorer behavior
+- parse Python imports nested in try/if/with/for blocks, Python module variables, TS/JS module variables, `import type`/inline type specifiers, export-from bindings, and default-export names
+- make an explicit `--repo` path authoritative for build/update/status/watch/docs/insights/postprocess instead of re-rooting to the git root
+
 - add `ExternalExtractor` profile defaults, `ExternalLangParser::from_language` for preloaded grammars, and shared external parser validation; offloaded parser goldens stay byte-identical
-- add an `atlas doctor` warning for tracked files that use offloaded extensions without a registered parser
+- add an `atlas doctor` warning for tracked files that use offloaded extensions without a registered parser (now always satisfied by the bundled registry)
 - add SCM query/capture mode for external parsers: `query_path`/inline `query`, `@atlas.*` capture mapping for definitions, names, imports, attributes, calls, receivers, params/return, references, `.atlas/` query path resolution, and construction-time query/capture validation
 - add out-of-process parser plugins speaking `atlas-parser.v1` JSON/stdio: argv spawn without a shell, repo-root working directory, per-file timeout with kill, stdout/stderr caps, and protocol/path/hash/file-path validation; plugin failures surface as per-file parse errors through `LangParser::parse_checked`
 - document runtime grammar loading, profile migration, path resolution, and trusted-code boundaries

@@ -2,7 +2,7 @@ use crate::cli::{Cli, Command};
 use anyhow::{Context, Result};
 use atlas_adapters::{AdapterHooks, CliAdapter};
 use atlas_engine::{BuildOptions, UpdateOptions, UpdateTarget, build_graph, update_graph};
-use atlas_repo::{RepoRelationshipKind, changed_files, find_repo_root, hash_file, stable_repo_id};
+use atlas_repo::{RepoRelationshipKind, changed_files, hash_file, stable_repo_id};
 use atlas_store_sqlite::{BuildFinishStats, Store};
 use camino::Utf8Path;
 
@@ -501,8 +501,7 @@ pub fn run_update(cli: &Cli) -> Result<()> {
     }
 
     let result = (|| -> Result<()> {
-        let repo_root_path =
-            find_repo_root(Utf8Path::new(&repo)).context("cannot find git repo root")?;
+        let repo_root_path = Utf8Path::new(&repo).to_owned();
         let db_path = db_path(cli, &repo);
 
         let config = atlas_engine::Config::load(&atlas_engine::paths::atlas_dir(&repo))?;
@@ -631,6 +630,8 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                 call_target_reconcile_failures: summary.call_target_reconcile_failures,
                 mention_resolved: summary.mention_resolved,
                 mention_ambiguous: summary.mention_ambiguous,
+                imports: summary.imports,
+                heritage: summary.heritage,
                 files_scanned: summary.files_scanned,
                 files_represented: summary.files_represented,
                 unclassified_top_extensions: summary.unclassified_top_extensions,
@@ -769,6 +770,14 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                     "edges_updated": summary.edges_updated,
                     "mention_resolved": summary.mention_resolved,
                     "mention_ambiguous": summary.mention_ambiguous,
+                    "import_files_resolved": summary.imports.resolved_files,
+                    "import_symbols_resolved": summary.imports.resolved_symbols,
+                    "import_bindings_unresolved": summary.imports.unresolved_bindings,
+                    "import_scaffolds_replaced": summary.imports.scaffolds_replaced,
+                    "heritage_same_file": summary.heritage.same_file,
+                    "heritage_imported": summary.heritage.imported,
+                    "heritage_same_package": summary.heritage.same_package,
+                    "heritage_unresolved": summary.heritage.unresolved,
                     "files_scanned": summary.files_scanned,
                     "files_represented": summary.files_represented,
                     "unclassified_top_extensions": summary.unclassified_top_extensions,
@@ -840,6 +849,14 @@ pub fn run_update(cli: &Cli) -> Result<()> {
             print_summary_value("Edges", summary.edges_updated);
             print_summary_value("Doc mentions", summary.mention_resolved);
             print_summary_value("Mention ambiguity", summary.mention_ambiguous);
+            print_summary_value("Import files resolved", summary.imports.resolved_files);
+            print_summary_value("Import symbols resolved", summary.imports.resolved_symbols);
+            print_summary_value(
+                "Unresolved import bindings",
+                summary.imports.unresolved_bindings,
+            );
+            print_summary_value("Heritage edges", summary.heritage.emitted());
+            print_summary_value("Heritage unresolved", summary.heritage.unresolved);
             print_summary_value(
                 "Coverage",
                 format!(

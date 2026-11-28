@@ -1,273 +1,273 @@
 {
-  "edges": [
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "contains",
-      "line": 1,
-      "source_qn": "fixtures/go/core.go",
-      "target_qn": "fixtures/go/core.go::package::sample"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "contains",
-      "line": 9,
-      "source_qn": "fixtures/go/core.go::package::sample",
-      "target_qn": "fixtures/go/core.go::struct::Greeter"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "contains",
-      "line": 11,
-      "source_qn": "fixtures/go/core.go::package::sample",
-      "target_qn": "fixtures/go/core.go::fn::helper"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "contains",
-      "line": 15,
-      "source_qn": "fixtures/go/core.go::package::sample",
-      "target_qn": "fixtures/go/core.go::fn::caller"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "contains",
-      "line": 19,
-      "source_qn": "fixtures/go/core.go::package::sample",
-      "target_qn": "fixtures/go/core.go::method::Greeter.Greet"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "contains",
-      "line": 23,
-      "source_qn": "fixtures/go/core.go::package::sample",
-      "target_qn": "fixtures/go/core.go::test::TestGreet"
-    },
-    {
-      "confidence": 0.30000001192092896,
-      "confidence_tier": "text",
-      "extra_json": {
-        "callee_name": "ToUpper",
-        "callee_text": "alias.ToUpper",
-        "receiver_text": "alias"
-      },
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "calls",
-      "line": 12,
-      "source_qn": "fixtures/go/core.go::fn::helper",
-      "target_qn": "alias.ToUpper"
-    },
-    {
-      "confidence": 0.800000011920929,
-      "confidence_tier": "same_file",
-      "extra_json": {
-        "callee_name": "helper",
-        "callee_text": "helper",
-        "receiver_text": null
-      },
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "calls",
-      "line": 16,
-      "source_qn": "fixtures/go/core.go::fn::caller",
-      "target_qn": "fixtures/go/core.go::fn::helper"
-    },
-    {
-      "confidence": 0.800000011920929,
-      "confidence_tier": "same_file",
-      "extra_json": {
-        "callee_name": "caller",
-        "callee_text": "caller",
-        "receiver_text": null
-      },
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "calls",
-      "line": 20,
-      "source_qn": "fixtures/go/core.go::method::Greeter.Greet",
-      "target_qn": "fixtures/go/core.go::fn::caller"
-    },
-    {
-      "confidence": 0.30000001192092896,
-      "confidence_tier": "text",
-      "extra_json": {
-        "callee_name": "Println",
-        "callee_text": "fmt.Println",
-        "receiver_text": "fmt"
-      },
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "calls",
-      "line": 24,
-      "source_qn": "fixtures/go/core.go::test::TestGreet",
-      "target_qn": "fmt.Println"
-    },
-    {
-      "confidence": 0.800000011920929,
-      "confidence_tier": "same_file",
-      "extra_json": {
-        "callee_name": "helper",
-        "callee_text": "helper",
-        "receiver_text": null
-      },
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "kind": "calls",
-      "line": 24,
-      "source_qn": "fixtures/go/core.go::test::TestGreet",
-      "target_qn": "fixtures/go/core.go::fn::helper"
-    }
-  ],
-  "hash": "fixture-hash",
+  "path": "fixtures/go/core.go",
   "language": "go",
+  "hash": "fixture-hash",
+  "size": 363,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/go/core.go",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "go",
-      "line_end": 26,
-      "line_start": 1,
-      "modifiers": null,
       "name": "core.go",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/go/core.go",
-      "return_type": null
-    },
-    {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
       "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "is_test": false,
-      "kind": "package",
-      "language": "go",
-      "line_end": 1,
       "line_start": 1,
+      "line_end": 26,
+      "language": "go",
+      "parent_name": null,
+      "params": null,
+      "return_type": null,
       "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "package",
       "name": "sample",
-      "params": null,
-      "parent_name": "fixtures/go/core.go",
       "qualified_name": "fixtures/go/core.go::package::sample",
-      "return_type": null
-    },
-    {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
       "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "is_test": false,
-      "kind": "struct",
+      "line_start": 1,
+      "line_end": 1,
       "language": "go",
-      "line_end": 9,
-      "line_start": 9,
-      "modifiers": null,
-      "name": "Greeter",
+      "parent_name": "fixtures/go/core.go",
       "params": null,
-      "parent_name": "fixtures/go/core.go::package::sample",
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "struct",
+      "name": "Greeter",
       "qualified_name": "fixtures/go/core.go::struct::Greeter",
-      "return_type": null
+      "file_path": "fixtures/go/core.go",
+      "line_start": 9,
+      "line_end": 9,
+      "language": "go",
+      "parent_name": "fixtures/go/core.go::package::sample",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/go/core.go",
       "id": 0,
-      "is_test": false,
       "kind": "function",
-      "language": "go",
-      "line_end": 13,
-      "line_start": 11,
-      "modifiers": null,
       "name": "helper",
-      "params": "(name string)",
-      "parent_name": "fixtures/go/core.go::package::sample",
       "qualified_name": "fixtures/go/core.go::fn::helper",
-      "return_type": "string"
-    },
-    {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
       "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "is_test": false,
-      "kind": "function",
+      "line_start": 11,
+      "line_end": 13,
       "language": "go",
-      "line_end": 17,
-      "line_start": 15,
-      "modifiers": null,
-      "name": "caller",
-      "params": "(name string)",
       "parent_name": "fixtures/go/core.go::package::sample",
-      "qualified_name": "fixtures/go/core.go::fn::caller",
-      "return_type": "string"
+      "params": "(name string)",
+      "return_type": "string",
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
+      "id": 0,
+      "kind": "function",
+      "name": "caller",
+      "qualified_name": "fixtures/go/core.go::fn::caller",
+      "file_path": "fixtures/go/core.go",
+      "line_start": 15,
+      "line_end": 17,
+      "language": "go",
+      "parent_name": "fixtures/go/core.go::package::sample",
+      "params": "(name string)",
+      "return_type": "string",
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "method",
+      "name": "Greet",
+      "qualified_name": "fixtures/go/core.go::method::Greeter.Greet",
+      "file_path": "fixtures/go/core.go",
+      "line_start": 19,
+      "line_end": 21,
+      "language": "go",
+      "parent_name": "fixtures/go/core.go::package::sample",
+      "params": "(name string)",
+      "return_type": "string",
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
       "extra_json": {
         "receiver_name": "g",
         "receiver_type": "Greeter"
-      },
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/go/core.go",
-      "id": 0,
-      "is_test": false,
-      "kind": "method",
-      "language": "go",
-      "line_end": 21,
-      "line_start": 19,
-      "modifiers": null,
-      "name": "Greet",
-      "params": "(name string)",
-      "parent_name": "fixtures/go/core.go::package::sample",
-      "qualified_name": "fixtures/go/core.go::method::Greeter.Greet",
-      "return_type": "string"
+      }
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/go/core.go",
       "id": 0,
-      "is_test": true,
       "kind": "test",
-      "language": "go",
-      "line_end": 25,
-      "line_start": 23,
-      "modifiers": null,
       "name": "TestGreet",
-      "params": "(t *testing.T)",
-      "parent_name": "fixtures/go/core.go::package::sample",
       "qualified_name": "fixtures/go/core.go::test::TestGreet",
-      "return_type": null
+      "file_path": "fixtures/go/core.go",
+      "line_start": 23,
+      "line_end": 25,
+      "language": "go",
+      "parent_name": "fixtures/go/core.go::package::sample",
+      "params": "(t *testing.T)",
+      "return_type": null,
+      "modifiers": null,
+      "is_test": true,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/go/core.go",
-  "size": 363
+  "edges": [
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/go/core.go",
+      "target_qn": "fixtures/go/core.go::package::sample",
+      "file_path": "fixtures/go/core.go",
+      "line": 1,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/go/core.go::package::sample",
+      "target_qn": "fixtures/go/core.go::struct::Greeter",
+      "file_path": "fixtures/go/core.go",
+      "line": 9,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/go/core.go::package::sample",
+      "target_qn": "fixtures/go/core.go::fn::helper",
+      "file_path": "fixtures/go/core.go",
+      "line": 11,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/go/core.go::package::sample",
+      "target_qn": "fixtures/go/core.go::fn::caller",
+      "file_path": "fixtures/go/core.go",
+      "line": 15,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/go/core.go::package::sample",
+      "target_qn": "fixtures/go/core.go::method::Greeter.Greet",
+      "file_path": "fixtures/go/core.go",
+      "line": 19,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/go/core.go::package::sample",
+      "target_qn": "fixtures/go/core.go::test::TestGreet",
+      "file_path": "fixtures/go/core.go",
+      "line": 23,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/go/core.go::fn::helper",
+      "target_qn": "alias.ToUpper",
+      "file_path": "fixtures/go/core.go",
+      "line": 12,
+      "confidence": 0.30000001192092896,
+      "confidence_tier": "text",
+      "extra_json": {
+        "callee_text": "alias.ToUpper",
+        "callee_name": "ToUpper",
+        "receiver_text": "alias"
+      }
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/go/core.go::fn::caller",
+      "target_qn": "fixtures/go/core.go::fn::helper",
+      "file_path": "fixtures/go/core.go",
+      "line": 16,
+      "confidence": 0.800000011920929,
+      "confidence_tier": "same_file",
+      "extra_json": {
+        "callee_text": "helper",
+        "callee_name": "helper",
+        "receiver_text": null
+      }
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/go/core.go::method::Greeter.Greet",
+      "target_qn": "fixtures/go/core.go::fn::caller",
+      "file_path": "fixtures/go/core.go",
+      "line": 20,
+      "confidence": 0.800000011920929,
+      "confidence_tier": "same_file",
+      "extra_json": {
+        "callee_text": "caller",
+        "callee_name": "caller",
+        "receiver_text": null
+      }
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/go/core.go::test::TestGreet",
+      "target_qn": "fmt.Println",
+      "file_path": "fixtures/go/core.go",
+      "line": 24,
+      "confidence": 0.30000001192092896,
+      "confidence_tier": "text",
+      "extra_json": {
+        "callee_text": "fmt.Println",
+        "callee_name": "Println",
+        "receiver_text": "fmt"
+      }
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/go/core.go::test::TestGreet",
+      "target_qn": "fixtures/go/core.go::fn::helper",
+      "file_path": "fixtures/go/core.go",
+      "line": 24,
+      "confidence": 0.800000011920929,
+      "confidence_tier": "same_file",
+      "extra_json": {
+        "callee_text": "helper",
+        "callee_name": "helper",
+        "receiver_text": null
+      }
+    }
+  ]
 }

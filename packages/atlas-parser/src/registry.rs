@@ -6,16 +6,23 @@ use anyhow::{Context, Result, ensure};
 
 use crate::external::{ExternalLangParser, ExternalParserConfig};
 use crate::lang::{
+    bash::BashParser,
     c::CParser,
+    cpp::CppParser,
+    csharp::CSharpParser,
     css::CssParser,
     go::GoParser,
     html::HtmlParser,
+    java::JavaParser,
     javascript::{JsParser, TsParser},
     json::JsonParser,
     markdown::MarkdownParser,
     mcp_config::McpConfigParser,
+    php::PhpParser,
     python::PythonParser,
+    ruby::RubyParser,
     rust::RustParser,
+    scala::ScalaParser,
     toml::TomlParser,
 };
 use crate::traits::{LangParser, ParseContext};
@@ -48,6 +55,19 @@ impl ParserRegistry {
         r.register(Box::new(CssParser));
         r.register(Box::new(MarkdownParser));
         r.register(Box::new(CParser));
+        r.register(Box::new(JavaParser::new(tree_sitter_java::LANGUAGE.into())));
+        r.register(Box::new(CppParser::new(tree_sitter_cpp::LANGUAGE.into())));
+        r.register(Box::new(CSharpParser::new(
+            tree_sitter_c_sharp::LANGUAGE.into(),
+        )));
+        r.register(Box::new(PhpParser::new(
+            tree_sitter_php::LANGUAGE_PHP.into(),
+        )));
+        r.register(Box::new(RubyParser::new(tree_sitter_ruby::LANGUAGE.into())));
+        r.register(Box::new(ScalaParser::new(
+            tree_sitter_scala::LANGUAGE.into(),
+        )));
+        r.register(Box::new(BashParser::new(tree_sitter_bash::LANGUAGE.into())));
         r
     }
 
@@ -278,18 +298,18 @@ mod tests {
         assert!(reg.supports("styles.css"));
         assert!(reg.supports("README.md"));
         assert!(reg.supports("src/native.c"));
-        assert!(!reg.supports("script.sh"));
-        assert!(!reg.supports("src/Main.java"));
-        assert!(!reg.supports("src/App.cs"));
-        assert!(!reg.supports("src/index.php"));
-        assert!(!reg.supports("src/native.cpp"));
-        assert!(!reg.supports("src/Main.scala"));
-        assert!(!reg.supports("lib/app.rb"));
+        assert!(reg.supports("script.sh"));
+        assert!(reg.supports("src/Main.java"));
+        assert!(reg.supports("src/App.cs"));
+        assert!(reg.supports("src/index.php"));
+        assert!(reg.supports("src/native.cpp"));
+        assert!(reg.supports("src/Main.scala"));
+        assert!(reg.supports("lib/app.rb"));
         assert!(!reg.supports("config.yaml"));
     }
 
     #[test]
-    fn default_registry_rejects_offloaded_languages() {
+    fn default_registry_accepts_all_bundled_languages() {
         let reg = ParserRegistry::with_defaults();
         for path in [
             "scripts/deploy.sh",
@@ -301,8 +321,9 @@ mod tests {
             "src/Main.scala",
             "lib/app.rb",
         ] {
-            assert!(!reg.supports(path), "default registry must reject {path}");
+            assert!(reg.supports(path), "default registry must accept {path}");
         }
+        assert!(!reg.supports("config.yaml"));
     }
 
     fn offloaded_languages() -> Vec<(ExternalExtractor, tree_sitter::Language)> {

@@ -194,6 +194,16 @@ fn visit_class(
     }
 
     let qn = format!("{}::class::{}", ctx.rel_path, name);
+    let bases = js_class_bases(node_text(node, ctx.source));
+    let mut extra = serde_json::Value::Null;
+    if !bases.is_empty() {
+        extra = serde_json::json!({
+            "bases": bases
+                .iter()
+                .map(|(base, kind)| serde_json::json!({ "name": base, "kind": kind }))
+                .collect::<Vec<_>>(),
+        });
+    }
 
     nodes.push(Node {
         id: NodeId::UNSET,
@@ -210,7 +220,7 @@ fn visit_class(
         modifiers: None,
         is_test: false,
         file_hash: ctx.file_hash.to_owned(),
-        extra_json: serde_json::Value::Null,
+        extra_json: extra,
         repo_provenance: None,
     });
     edges.push(contains_edge(
@@ -219,6 +229,37 @@ fn visit_class(
         ctx.rel_path,
         start_line(node),
     ));
+    for (base, kind) in &bases {
+        let base_last = base.rsplit('.').next().unwrap_or(base);
+        if let Some(target) = nodes.iter().find(|candidate| {
+            candidate.name == base_last
+                && matches!(
+                    candidate.kind,
+                    NodeKind::Class
+                        | NodeKind::Interface
+                        | NodeKind::Struct
+                        | NodeKind::Trait
+                        | NodeKind::Enum
+                )
+        }) {
+            edges.push(Edge {
+                id: 0,
+                kind: if kind == "implements" {
+                    EdgeKind::Implements
+                } else {
+                    EdgeKind::Extends
+                },
+                source_qn: qn.clone(),
+                target_qn: target.qualified_name.clone(),
+                file_path: ctx.rel_path.to_owned(),
+                line: Some(start_line(node)),
+                confidence: 1.0,
+                confidence_tier: Some("heritage_same_file".to_owned()),
+                extra_json: serde_json::json!({ "base": base }),
+                repo_provenance: None,
+            });
+        }
+    }
 
     // Walk class body for method definitions.
     if let Some(body) = node.child_by_field_name("body") {
@@ -229,6 +270,36 @@ fn visit_class(
             }
         }
     }
+}
+
+/// Base types from `class Foo extends A implements I, J`.
+fn js_class_bases(text: &str) -> Vec<(String, String)> {
+    let header = text.split('{').next().unwrap_or(text);
+    let mut bases = Vec::new();
+    if let Some(index) = header.find("extends") {
+        let tail = &header[index + "extends".len()..];
+        let name = tail
+            .split("implements")
+            .next()
+            .unwrap_or(tail)
+            .split('<')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !name.is_empty() {
+            bases.push((name.to_owned(), "extends".to_owned()));
+        }
+    }
+    if let Some(index) = header.find("implements") {
+        let tail = &header[index + "implements".len()..];
+        for part in tail.split(',') {
+            let name = part.split('<').next().unwrap_or("").trim();
+            if !name.is_empty() && !bases.iter().any(|(existing, _)| existing == name) {
+                bases.push((name.to_owned(), "implements".to_owned()));
+            }
+        }
+    }
+    bases
 }
 
 fn visit_method(
@@ -314,7 +385,103 @@ fn visit_export(
                 visit_variable_declaration(child, ctx, lang, facts, nodes, edges);
             }
         }
+        if let Some(source_node) = node.child_by_field_name("source") {
+            emit_reexport(node, source_node, ctx, lang, nodes, edges);
+        }
     }
+    record_default_export(node, ctx, nodes);
+}
+
+/// Record `export default <name>` on the file node so a default import can
+/// resolve to the real symbol when the local alias differs.
+fn record_default_export(node: TsNode<'_>, ctx: &ParseContext<'_>, nodes: &mut [Node]) {
+    let text = node_text(node, ctx.source).trim();
+    let Some(rest) = text.strip_prefix("export default") else {
+        return;
+    };
+    let rest = rest.trim().trim_end_matches(';').trim();
+    let name = rest
+        .strip_prefix("function ")
+        .or_else(|| rest.strip_prefix("async function "))
+        .or_else(|| rest.strip_prefix("class "))
+        .map(|tail| {
+            tail.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .next()
+                .unwrap_or("")
+        })
+        .unwrap_or_else(|| {
+            rest.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .next()
+                .unwrap_or("")
+        });
+    if name.is_empty() {
+        return;
+    }
+    let Some(file) = nodes.iter_mut().find(|node| node.kind == NodeKind::File) else {
+        return;
+    };
+    let mut extra = file.extra_json.as_object().cloned().unwrap_or_default();
+    extra.insert(
+        "default_export".to_owned(),
+        serde_json::Value::String(name.to_owned()),
+    );
+    file.extra_json = serde_json::Value::Object(extra);
+}
+
+/// Record `export { a, b as c } from './x'` so import resolution can follow
+/// the re-export hop to the defining file.
+fn emit_reexport(
+    node: TsNode<'_>,
+    source_node: TsNode<'_>,
+    ctx: &ParseContext<'_>,
+    lang: &str,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) {
+    let source = node_text(source_node, ctx.source)
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim_matches('`')
+        .to_owned();
+    if source.is_empty() {
+        return;
+    }
+    let qn = format!("{}::reexport::{}", ctx.rel_path, source);
+    let bindings = parse_js_export_bindings(node_text(node, ctx.source));
+    if let Some(existing) = nodes
+        .iter_mut()
+        .find(|existing| existing.qualified_name == qn)
+    {
+        merge_bindings(&mut existing.extra_json, bindings);
+        return;
+    }
+    nodes.push(Node {
+        id: NodeId::UNSET,
+        kind: NodeKind::Import,
+        name: source.clone(),
+        qualified_name: qn.clone(),
+        file_path: ctx.rel_path.to_owned(),
+        line_start: start_line(node),
+        line_end: end_line(node),
+        language: lang.to_owned(),
+        parent_name: Some(ctx.rel_path.to_owned()),
+        params: None,
+        return_type: None,
+        modifiers: None,
+        is_test: false,
+        file_hash: ctx.file_hash.to_owned(),
+        extra_json: serde_json::json!({
+            "source": source,
+            "bindings": bindings,
+        }),
+        repo_provenance: None,
+    });
+    edges.push(contains_edge(
+        ctx.rel_path,
+        &qn,
+        ctx.rel_path,
+        start_line(node),
+    ));
 }
 
 fn visit_import(
@@ -340,6 +507,13 @@ fn visit_import(
 
     let qn = format!("{}::import::{}", ctx.rel_path, source);
     let bindings = parse_js_import_bindings(node_text(node, ctx.source));
+    if let Some(existing) = nodes
+        .iter_mut()
+        .find(|existing| existing.qualified_name == qn)
+    {
+        merge_bindings(&mut existing.extra_json, bindings);
+        return;
+    }
     nodes.push(Node {
         id: NodeId::UNSET,
         kind: NodeKind::Import,
@@ -535,6 +709,36 @@ fn visit_variable_declarator(
         return;
     };
     let Some(function_node) = function_value_node(value, ctx.source) else {
+        // Module-level constant/object: importable as a symbol even when it is
+        // not a function. `export const X = ...` truth keys name these.
+        let qn = format!("{}::variable::{}", ctx.rel_path, name);
+        if nodes.iter().any(|existing| existing.qualified_name == qn) {
+            return;
+        }
+        nodes.push(Node {
+            id: NodeId::UNSET,
+            kind: NodeKind::Variable,
+            name: name.to_owned(),
+            qualified_name: qn.clone(),
+            file_path: ctx.rel_path.to_owned(),
+            line_start: start_line(node),
+            line_end: end_line(node),
+            language: lang.to_owned(),
+            parent_name: Some(ctx.rel_path.to_owned()),
+            params: None,
+            return_type: None,
+            modifiers: None,
+            is_test: false,
+            file_hash: ctx.file_hash.to_owned(),
+            extra_json: serde_json::Value::Null,
+            repo_provenance: None,
+        });
+        edges.push(contains_edge(
+            ctx.rel_path,
+            &qn,
+            ctx.rel_path,
+            start_line(node),
+        ));
         return;
     };
 

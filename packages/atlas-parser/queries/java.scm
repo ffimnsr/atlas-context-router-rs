@@ -12,6 +12,10 @@
 
 (method_declaration) @atlas.definition.method
 
+(constructor_declaration) @atlas.definition.constructor
+
 (field_declaration) @atlas.definition.variable
 
 (method_invocation) @atlas.call
+
+(object_creation_expression) @atlas.call.constructor

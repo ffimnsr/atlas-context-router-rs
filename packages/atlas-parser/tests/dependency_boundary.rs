@@ -1,7 +1,12 @@
 use std::fs;
 use std::path::Path;
 
-const OFFLOADED_GRAMMARS: &[&str] = &[
+/// Grammars that are bundled and registered by default.
+///
+/// The External Grammar Offload policy kept these as dev-only dependencies and
+/// required an external profile to parse them. The code-graph accuracy patch
+/// reverses that for these seven languages so default builds parse them.
+const BUNDLED_GRAMMARS: &[&str] = &[
     "tree-sitter-bash",
     "tree-sitter-c-sharp",
     "tree-sitter-cpp",
@@ -12,7 +17,7 @@ const OFFLOADED_GRAMMARS: &[&str] = &[
 ];
 
 #[test]
-fn offloaded_grammars_are_dev_dependencies_only() {
+fn bundled_grammars_are_production_dependencies() {
     let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest: toml::Value = fs::read_to_string(&manifest_path)
         .unwrap_or_else(|err| panic!("failed reading {}: {err}", manifest_path.display()))
@@ -22,19 +27,11 @@ fn offloaded_grammars_are_dev_dependencies_only() {
         .get("dependencies")
         .and_then(toml::Value::as_table)
         .expect("atlas-parser dependencies table");
-    let dev_dependencies = manifest
-        .get("dev-dependencies")
-        .and_then(toml::Value::as_table)
-        .expect("atlas-parser dev-dependencies table");
 
-    for grammar in OFFLOADED_GRAMMARS {
+    for grammar in BUNDLED_GRAMMARS {
         assert!(
-            !dependencies.contains_key(*grammar),
-            "{grammar} must not be a normal atlas-parser dependency"
-        );
-        assert!(
-            dev_dependencies.contains_key(*grammar),
-            "{grammar} must remain available to parser tests as a dev-dependency"
+            dependencies.contains_key(*grammar),
+            "{grammar} must be a normal atlas-parser dependency for default registration"
         );
     }
 }

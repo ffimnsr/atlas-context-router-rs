@@ -538,8 +538,8 @@ mod tests {
         );
 
         let mut external = ParsersConfig {
-            external: vec![profile(ExternalExtractor::Php)],
-            extension_language: BTreeMap::from([("php".to_owned(), "rust".to_owned())]),
+            external: vec![profile(ExternalExtractor::Sql)],
+            extension_language: BTreeMap::from([("sql".to_owned(), "rust".to_owned())]),
             ..Default::default()
         };
         external.apply_defaults();

@@ -1,12 +1,16 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
 
 use anyhow::Result;
 use atlas_core::{Edge, Node, NodeKind};
 use atlas_repo::RepoRegistry;
 use atlas_store_sqlite::Store;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 
+use crate::import_files::{
+    ResolverConfig, follow_js_ts_reexports, follow_python_reexports, load_resolver_config,
+    resolve_import_files,
+};
+use crate::java_calls::JavaResolver;
 use crate::package_resolution::{
     CallMeta, ImportBinding, SamePackageContext, cached_owner_id, call_meta, callable_candidates,
     collect_import_bindings, node_repo_id, resolve_same_package_target, unique_node,
@@ -33,8 +37,20 @@ pub fn reconcile_call_targets(
     let mut seen = HashSet::new();
     let mut candidate_cache: HashMap<(String, String), Vec<Node>> = HashMap::new();
     let mut owner_cache: HashMap<String, Option<String>> = HashMap::new();
+    let mut java_target_cache: HashMap<String, Option<Node>> = HashMap::new();
     let config = load_resolver_config(repo_root);
     let allowed_repo_ids = allowed_repo_ids(repo_root, source_repo_id);
+    let java_resolver = if file_paths.iter().any(|path| path.ends_with(".java")) {
+        match JavaResolver::build(store, source_repo_id) {
+            Ok(resolver) => resolver,
+            Err(error) => {
+                tracing::warn!(%error, "java type index build failed; java calls stay unresolved");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     // Build the reachability guard once per run from persisted store state.
     // Only owners of changed files are indexed, so incremental update skips
@@ -96,45 +112,79 @@ pub fn reconcile_call_targets(
             }
 
             // Direct import-backed resolution never goes through the guard.
-            let import_resolved = resolve_import_target(
-                &resolution_ctx,
-                &meta,
-                &import_bindings,
-                &mut candidate_cache,
-            );
+            let java_resolved = if language == "java" {
+                java_resolver
+                    .as_ref()
+                    .and_then(|resolver| resolver.resolve(path, &meta, &config, repo_root))
+            } else {
+                None
+            };
+            let java_resolved = java_resolved.and_then(|(qn, tier, confidence)| {
+                java_target_node(store, &qn, &mut java_target_cache)
+                    .map(|node| (node, tier, confidence, None))
+            });
 
-            let resolved = match import_resolved {
-                Some(resolved) => Some((resolved.0, resolved.1, resolved.2, None)),
-                None => {
-                    let same_package = resolve_same_package_target(
-                        &SamePackageContext {
-                            store,
-                            language: &language,
-                            path,
-                            source_repo_id,
-                            allowed_repo_ids: &allowed_repo_ids,
-                        },
-                        &meta,
-                        &mut candidate_cache,
-                        &mut owner_cache,
-                    );
-                    same_package.map(|(node, tier, confidence)| {
-                        let owner_id = current_owner.as_deref().unwrap_or("");
-                        let decision =
-                            guard.resolve_weak_edge(&language, owner_id, path, &node.file_path);
-                        let status = match &decision {
-                            ReachabilityResult::Reachable => Some(ReachabilityStatus::Verified),
-                            ReachabilityResult::Unknown { reason }
-                                if reason == "provider_absent" || reason == "provider_disabled" =>
-                            {
-                                Some(ReachabilityStatus::NotApplicable)
-                            }
-                            ReachabilityResult::Unknown { .. } => Some(ReachabilityStatus::Unknown),
-                            ReachabilityResult::Unreachable => None,
-                        };
-                        (node, tier, confidence, status)
-                    })
-                }
+            let import_resolved = if java_resolved.is_none() {
+                resolve_import_target(
+                    &resolution_ctx,
+                    &meta,
+                    &import_bindings,
+                    &mut candidate_cache,
+                )
+            } else {
+                None
+            };
+
+            let resolved = match java_resolved {
+                Some(resolved) => Some(resolved),
+                None => match import_resolved {
+                    Some(resolved) => Some((resolved.0, resolved.1, resolved.2, None)),
+                    None => {
+                        if language == "java" {
+                            // Java duplicate type names across source trees make
+                            // same-package guesses unreliable; rely on imports.
+                            None
+                        } else {
+                            resolve_same_package_target(
+                                &SamePackageContext {
+                                    store,
+                                    language: &language,
+                                    path,
+                                    source_repo_id,
+                                    allowed_repo_ids: &allowed_repo_ids,
+                                },
+                                &meta,
+                                &mut candidate_cache,
+                                &mut owner_cache,
+                            )
+                            .map(|(node, tier, confidence)| {
+                                let owner_id = current_owner.as_deref().unwrap_or("");
+                                let decision = guard.resolve_weak_edge(
+                                    &language,
+                                    owner_id,
+                                    path,
+                                    &node.file_path,
+                                );
+                                let status = match &decision {
+                                    ReachabilityResult::Reachable => {
+                                        Some(ReachabilityStatus::Verified)
+                                    }
+                                    ReachabilityResult::Unknown { reason }
+                                        if reason == "provider_absent"
+                                            || reason == "provider_disabled" =>
+                                    {
+                                        Some(ReachabilityStatus::NotApplicable)
+                                    }
+                                    ReachabilityResult::Unknown { .. } => {
+                                        Some(ReachabilityStatus::Unknown)
+                                    }
+                                    ReachabilityResult::Unreachable => None,
+                                };
+                                (node, tier, confidence, status)
+                            })
+                        }
+                    }
+                },
             };
 
             let Some((target_node, tier, confidence, reachability)) = resolved else {
@@ -186,6 +236,28 @@ pub fn reconcile_call_targets(
     })
 }
 
+/// Fetch the concrete node for a Java-resolved target once per reconcile.
+/// Overloaded declarations share a qualified name, so the earliest line is the
+/// deterministic representative.
+fn java_target_node(
+    store: &Store,
+    qualified_name: &str,
+    cache: &mut HashMap<String, Option<Node>>,
+) -> Option<Node> {
+    if let Some(cached) = cache.get(qualified_name) {
+        return cached.clone();
+    }
+    let node = store
+        .nodes_by_qualified_names(&[qualified_name])
+        .ok()
+        .and_then(|mut nodes| {
+            nodes.sort_by_key(|node| (node.line_start, node.qualified_name.clone()));
+            nodes.into_iter().next()
+        });
+    cache.insert(qualified_name.to_owned(), node.clone());
+    node
+}
+
 fn language_for_path(path: &str) -> &'static str {
     if path.ends_with(".rs") { "rust" } else { "" }
 }
@@ -227,219 +299,6 @@ struct ResolutionContext<'a> {
     config: &'a ResolverConfig,
     source_repo_id: &'a str,
     allowed_repo_ids: &'a HashSet<String>,
-}
-
-#[derive(Default)]
-struct ResolverConfig {
-    tsconfigs: Vec<TsConfigEntry>,
-    go_module: Option<String>,
-    reachability: crate::config::ReachabilityConfig,
-}
-
-struct TsConfigEntry {
-    dir: Utf8PathBuf,
-    config: TsConfig,
-}
-
-struct TsConfig {
-    paths: Vec<TsPathAlias>,
-}
-
-struct TsPathAlias {
-    pattern: String,
-    targets: Vec<String>,
-}
-
-fn load_resolver_config(repo_root: &Utf8Path) -> ResolverConfig {
-    let reachability = crate::Config::load(&crate::paths::atlas_dir(repo_root.as_str()))
-        .map(|config| config.reachability)
-        .unwrap_or_default();
-    ResolverConfig {
-        tsconfigs: load_tsconfigs(repo_root),
-        go_module: load_go_module(repo_root),
-        reachability,
-    }
-}
-
-fn load_tsconfigs(repo_root: &Utf8Path) -> Vec<TsConfigEntry> {
-    let mut entries = Vec::new();
-    collect_tsconfigs(repo_root, Utf8Path::new(""), &mut entries);
-    entries.sort_by(|left, right| {
-        right
-            .dir
-            .components()
-            .count()
-            .cmp(&left.dir.components().count())
-    });
-    entries
-}
-
-fn collect_tsconfigs(repo_root: &Utf8Path, rel_dir: &Utf8Path, entries: &mut Vec<TsConfigEntry>) {
-    let abs_dir = repo_root.join(rel_dir);
-    let Ok(read_dir) = fs::read_dir(abs_dir.as_std_path()) else {
-        return;
-    };
-
-    for entry in read_dir.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let child_rel = rel_dir.join(name.as_ref());
-
-        if entry.file_type().ok().is_some_and(|kind| kind.is_dir()) {
-            if matches!(name.as_ref(), ".git" | "target" | ".atlas") {
-                continue;
-            }
-            collect_tsconfigs(repo_root, &child_rel, entries);
-            continue;
-        }
-
-        if !matches!(name.as_ref(), "tsconfig.json" | "jsconfig.json") {
-            continue;
-        }
-
-        if let Some(config) = parse_tsconfig(repo_root, &child_rel) {
-            let dir_path = child_rel.parent().unwrap_or_else(|| Utf8Path::new(""));
-            entries.push(TsConfigEntry {
-                dir: dir_path.to_owned(),
-                config,
-            });
-        }
-    }
-}
-
-fn parse_tsconfig(repo_root: &Utf8Path, rel_path: &Utf8Path) -> Option<TsConfig> {
-    let mut visited = HashSet::new();
-    parse_tsconfig_recursive(repo_root, rel_path, &mut visited)
-}
-
-fn parse_tsconfig_recursive(
-    repo_root: &Utf8Path,
-    rel_path: &Utf8Path,
-    visited: &mut HashSet<String>,
-) -> Option<TsConfig> {
-    let normalized = normalize_relative_path(rel_path.to_owned());
-    if !visited.insert(normalized.to_string()) {
-        return None;
-    }
-
-    let contents = fs::read_to_string(repo_root.join(&normalized).as_std_path()).ok()?;
-    let value = serde_json::from_str::<serde_json::Value>(&contents).ok()?;
-    let config_dir = normalized.parent().unwrap_or_else(|| Utf8Path::new(""));
-
-    let mut config = value
-        .get("extends")
-        .and_then(|extends| extends.as_str())
-        .and_then(|extends| resolve_tsconfig_extends_path(repo_root, &normalized, extends))
-        .and_then(|parent_path| parse_tsconfig_recursive(repo_root, &parent_path, visited))
-        .unwrap_or_else(|| TsConfig { paths: Vec::new() });
-
-    let options = value
-        .get("compilerOptions")
-        .and_then(|compiler_options| compiler_options.as_object());
-
-    let base_url = options
-        .and_then(|compiler_options| compiler_options.get("baseUrl"))
-        .and_then(|base_url| base_url.as_str())
-        .map(|base_url| normalize_relative_path(config_dir.join(base_url)));
-
-    if let Some(paths_obj) = options
-        .and_then(|compiler_options| compiler_options.get("paths"))
-        .and_then(|paths| paths.as_object())
-    {
-        let mut paths = Vec::new();
-        for (pattern, replacements) in paths_obj {
-            let Some(items) = replacements.as_array() else {
-                continue;
-            };
-            let targets: Vec<String> = items
-                .iter()
-                .filter_map(|item| item.as_str())
-                .flat_map(|item| resolve_ts_path_targets(config_dir, base_url.as_deref(), item))
-                .collect();
-            if !targets.is_empty() {
-                paths.push(TsPathAlias {
-                    pattern: pattern.clone(),
-                    targets,
-                });
-            }
-        }
-        if !paths.is_empty() {
-            config.paths = paths;
-        }
-    }
-
-    (!config.paths.is_empty()).then_some(config)
-}
-
-fn resolve_ts_path_targets(
-    config_dir: &Utf8Path,
-    base_url: Option<&Utf8Path>,
-    item: &str,
-) -> Vec<String> {
-    let mut targets = Vec::new();
-
-    let direct = normalize_relative_path(config_dir.join(item)).to_string();
-    targets.push(direct);
-
-    if let Some(base_url) = base_url {
-        let legacy = normalize_relative_path(base_url.join(item)).to_string();
-        if !targets.contains(&legacy) {
-            targets.push(legacy);
-        }
-    }
-
-    targets
-}
-
-fn resolve_tsconfig_extends_path(
-    repo_root: &Utf8Path,
-    current_path: &Utf8Path,
-    extends: &str,
-) -> Option<Utf8PathBuf> {
-    if extends.is_empty() {
-        return None;
-    }
-
-    if extends.starts_with('.') || extends.starts_with('/') {
-        let current_dir = current_path.parent().unwrap_or_else(|| Utf8Path::new(""));
-        let mut candidate = normalize_relative_path(current_dir.join(extends));
-        if candidate.extension().is_none() {
-            candidate.set_extension("json");
-        }
-        return Some(candidate);
-    }
-
-    let current_dir = current_path.parent().unwrap_or_else(|| Utf8Path::new(""));
-    for ancestor in current_dir
-        .ancestors()
-        .chain(std::iter::once(Utf8Path::new("")))
-    {
-        let node_modules_dir = if ancestor.as_str().is_empty() {
-            Utf8PathBuf::from("node_modules")
-        } else {
-            ancestor.join("node_modules")
-        };
-        for mut candidate in package_tsconfig_candidates(&node_modules_dir, extends) {
-            candidate = normalize_relative_path(candidate);
-            if repo_root.join(&candidate).exists() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    None
-}
-
-fn load_go_module(repo_root: &Utf8Path) -> Option<String> {
-    let path = repo_root.join("go.mod");
-    let contents = fs::read_to_string(path.as_std_path()).ok()?;
-    contents.lines().find_map(|line| {
-        line.trim()
-            .strip_prefix("module ")
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    })
 }
 
 fn allowed_repo_ids(repo_root: &Utf8Path, source_repo_id: &str) -> HashSet<String> {
@@ -610,6 +469,17 @@ fn import_resolution_options(
             &mut visited,
         ));
     }
+    if ctx.language == "python" {
+        let mut visited = HashSet::new();
+        options.extend(follow_python_reexports(
+            ctx.config,
+            ctx.repo_root,
+            &candidate_files,
+            imported_name,
+            0,
+            &mut visited,
+        ));
+    }
 
     Some(options)
 }
@@ -629,342 +499,120 @@ fn imported_symbol_name<'a>(binding: &'a ImportBinding, meta: &'a CallMeta) -> O
     }
 }
 
-fn resolve_import_files(
-    config: &ResolverConfig,
-    repo_root: &Utf8Path,
-    path: &str,
-    language: &str,
-    binding: &ImportBinding,
-) -> Option<HashSet<String>> {
-    match language {
-        "javascript" | "typescript" => {
-            resolve_js_ts_import_files(config, repo_root, path, language, &binding.source)
-        }
-        "python" => resolve_python_import_files(repo_root, path, binding),
-        "go" => resolve_go_import_files(config, repo_root, binding),
-        _ => None,
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{BuildOptions, build_graph};
+    use crate::config::BuildRunBudget;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::process::Command;
+    use tempfile::TempDir;
 
-fn resolve_js_ts_import_files(
-    config: &ResolverConfig,
-    repo_root: &Utf8Path,
-    path: &str,
-    language: &str,
-    source: &str,
-) -> Option<HashSet<String>> {
-    if !source.starts_with('.') {
-        return resolve_tsconfig_import_files(
-            find_nearest_tsconfig(&config.tsconfigs, path)?,
-            repo_root,
-            source,
-            language,
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Atlas Test")
+            .env("GIT_AUTHOR_EMAIL", "test@atlas")
+            .env("GIT_COMMITTER_NAME", "Atlas Test")
+            .env("GIT_COMMITTER_EMAIL", "test@atlas")
+            .status()
+            .expect("git command");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    fn repo(files: &[(&str, &str)]) -> TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "--quiet"]);
+        for (path, contents) in files {
+            let full = dir.path().join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(full, contents).unwrap();
+        }
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "--quiet", "-m", "init"]);
+        dir
+    }
+
+    fn build(dir: &TempDir) -> Store {
+        let db = dir.path().join("worldtree.db");
+        build_graph(
+            Utf8Path::from_path(dir.path()).unwrap(),
+            db.to_str().unwrap(),
+            &BuildOptions {
+                fail_fast: true,
+                dry_run: false,
+                batch_size: 16,
+                budget: BuildRunBudget::default(),
+                source_repo_id: None,
+                namespace_qualified_names: false,
+                external_parsers: Vec::new(),
+                extension_language: BTreeMap::new(),
+                backup: crate::backup::BackupPolicy::default(),
+            },
+        )
+        .unwrap();
+        Store::open(db.to_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn python_constructor_var_receiver_resolves_across_files() {
+        let dir = repo(&[
+            (
+                "lib.py",
+                "class Session:\n    def request(self):\n        pass\n",
+            ),
+            (
+                "app.py",
+                "from lib import Session\n\ndef run():\n    s = Session()\n    s.request()\n",
+            ),
+        ]);
+        let store = build(&dir);
+        let id = atlas_repo::stable_repo_id(Utf8Path::from_path(dir.path()).unwrap());
+        let edges = store.edges_by_file_for_repo(&id, "app.py").unwrap();
+        assert!(
+            edges.iter().any(|edge| {
+                edge.kind == atlas_core::EdgeKind::Calls
+                    && edge.source_qn == "app.py::fn::run"
+                    && edge.target_qn == "lib.py::method::Session.request"
+            }),
+            "missing typed receiver target: {:?}",
+            edges
+                .iter()
+                .filter(|edge| edge.kind == atlas_core::EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn, &edge.confidence_tier))
+                .collect::<Vec<_>>()
         );
     }
-    let current_dir = Utf8Path::new(path).parent()?;
-    let base = current_dir.join(source);
-    existing_repo_paths(repo_root, js_ts_candidates_for_base(&base, language))
-}
 
-fn resolve_python_import_files(
-    repo_root: &Utf8Path,
-    path: &str,
-    binding: &ImportBinding,
-) -> Option<HashSet<String>> {
-    let current_dir = Utf8Path::new(path)
-        .parent()
-        .unwrap_or_else(|| Utf8Path::new(""));
-    let base_dir = if binding.relative_level == 0 {
-        Utf8PathBuf::new()
-    } else {
-        let mut base = current_dir.to_owned();
-        for _ in 1..binding.relative_level {
-            base.pop();
-        }
-        base
-    };
-
-    let candidates =
-        python_import_candidates(&base_dir, &binding.source, binding.imported.as_deref());
-    existing_repo_paths(repo_root, candidates)
-}
-
-fn resolve_go_import_files(
-    config: &ResolverConfig,
-    repo_root: &Utf8Path,
-    binding: &ImportBinding,
-) -> Option<HashSet<String>> {
-    let module_path = config.go_module.as_deref()?;
-    let suffix = if binding.source == module_path {
-        ""
-    } else {
-        binding.source.strip_prefix(&format!("{module_path}/"))?
-    };
-
-    let dir = if suffix.is_empty() {
-        Utf8PathBuf::new()
-    } else {
-        Utf8PathBuf::from(suffix)
-    };
-    let abs_dir = repo_root.join(&dir);
-    if !abs_dir.is_dir() {
-        return None;
+    #[test]
+    fn python_constructor_resolves_through_package_reexport() {
+        let dir = repo(&[
+            ("pkg/__init__.py", "from .impl import Thing\n"),
+            ("pkg/impl.py", "class Thing:\n    pass\n"),
+            (
+                "app.py",
+                "from pkg import Thing\n\ndef make():\n    return Thing()\n",
+            ),
+        ]);
+        let store = build(&dir);
+        let id = atlas_repo::stable_repo_id(Utf8Path::from_path(dir.path()).unwrap());
+        let edges = store.edges_by_file_for_repo(&id, "app.py").unwrap();
+        assert!(
+            edges.iter().any(|edge| {
+                edge.kind == atlas_core::EdgeKind::Calls
+                    && edge.source_qn == "app.py::fn::make"
+                    && edge.target_qn == "pkg/impl.py::class::Thing"
+            }),
+            "missing re-exported constructor target: {:?}",
+            edges
+                .iter()
+                .filter(|edge| edge.kind == atlas_core::EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn, &edge.confidence_tier))
+                .collect::<Vec<_>>()
+        );
     }
-
-    let mut files = HashSet::new();
-    for entry in fs::read_dir(abs_dir.as_std_path()).ok()? {
-        let entry = entry.ok()?;
-        let candidate = dir.join(entry.file_name().to_string_lossy().as_ref());
-        if candidate.extension() == Some("go") {
-            files.insert(candidate.to_string());
-        }
-    }
-
-    if files.is_empty() { None } else { Some(files) }
-}
-
-fn resolve_tsconfig_import_files(
-    config: &TsConfig,
-    repo_root: &Utf8Path,
-    source: &str,
-    language: &str,
-) -> Option<HashSet<String>> {
-    let mut candidates = Vec::new();
-
-    for alias in &config.paths {
-        let Some(wildcard) = match_alias_pattern(&alias.pattern, source) else {
-            continue;
-        };
-        for target in &alias.targets {
-            let replaced = apply_alias_target(target, wildcard);
-            candidates.extend(js_ts_candidates_for_base(
-                Utf8Path::new(&replaced),
-                language,
-            ));
-        }
-    }
-
-    existing_repo_paths(repo_root, candidates)
-}
-
-fn find_nearest_tsconfig<'a>(entries: &'a [TsConfigEntry], path: &str) -> Option<&'a TsConfig> {
-    let current_dir = Utf8Path::new(path)
-        .parent()
-        .unwrap_or_else(|| Utf8Path::new(""));
-    entries
-        .iter()
-        .find(|entry| current_dir.starts_with(&entry.dir))
-        .map(|entry| &entry.config)
-}
-
-fn js_ts_candidates_for_base(base: &Utf8Path, language: &str) -> Vec<Utf8PathBuf> {
-    if base.extension().is_some() {
-        return vec![base.to_owned()];
-    }
-
-    let mut candidates = Vec::new();
-    for ext in candidate_extensions(language) {
-        candidates.push(Utf8PathBuf::from(format!("{}.{}", base, ext)));
-        candidates.push(base.join(format!("index.{ext}")));
-    }
-    candidates
-}
-
-fn candidate_extensions(language: &str) -> &'static [&'static str] {
-    if language == "typescript" {
-        &["ts", "tsx", "js", "jsx", "mjs", "cjs"]
-    } else {
-        &["js", "jsx", "mjs", "cjs", "ts", "tsx"]
-    }
-}
-
-fn python_import_candidates(
-    base_dir: &Utf8Path,
-    source: &str,
-    imported: Option<&str>,
-) -> Vec<Utf8PathBuf> {
-    let normalized_source = source.trim_start_matches('.');
-    let mut candidates = Vec::new();
-    if normalized_source.is_empty() {
-        candidates.push(base_dir.join("__init__.py"));
-        if let Some(name) = imported {
-            let module_path = name.replace('.', "/");
-            candidates.push(base_dir.join(format!("{module_path}.py")));
-            candidates.push(base_dir.join(format!("{module_path}/__init__.py")));
-        }
-        return candidates;
-    }
-
-    let module_path = normalized_source.replace('.', "/");
-    candidates.push(base_dir.join(format!("{module_path}.py")));
-    candidates.push(base_dir.join(format!("{module_path}/__init__.py")));
-    candidates.push(base_dir.join(format!("{module_path}/__init__.py")));
-    if let Some(imported_name) = imported
-        && !matches!(imported_name, "" | "*")
-    {
-        let imported_module_path = imported_name.replace('.', "/");
-        candidates.push(base_dir.join(format!("{module_path}/__init__.py")));
-        candidates.push(base_dir.join(format!("{module_path}/{imported_module_path}.py")));
-        candidates.push(base_dir.join(format!("{module_path}/{imported_module_path}/__init__.py")));
-    }
-    candidates
-}
-
-fn match_alias_pattern<'a>(pattern: &'a str, source: &'a str) -> Option<&'a str> {
-    if let Some((prefix, suffix)) = pattern.split_once('*') {
-        if source.starts_with(prefix)
-            && source.ends_with(suffix)
-            && source.len() >= prefix.len() + suffix.len()
-        {
-            return Some(&source[prefix.len()..source.len() - suffix.len()]);
-        }
-        return None;
-    }
-
-    (pattern == source).then_some("")
-}
-
-fn apply_alias_target(target: &str, wildcard: &str) -> String {
-    if let Some((prefix, suffix)) = target.split_once('*') {
-        return format!("{prefix}{wildcard}{suffix}");
-    }
-    target.to_owned()
-}
-
-fn existing_repo_paths(
-    repo_root: &Utf8Path,
-    candidates: Vec<Utf8PathBuf>,
-) -> Option<HashSet<String>> {
-    let mut paths = HashSet::new();
-    for candidate in candidates {
-        let normalized = normalize_relative_path(candidate);
-        if repo_root.join(&normalized).exists() {
-            paths.insert(normalized.to_string());
-        }
-    }
-    if paths.is_empty() { None } else { Some(paths) }
-}
-
-fn package_tsconfig_candidates(base_dir: &Utf8Path, extends: &str) -> Vec<Utf8PathBuf> {
-    let mut candidates = Vec::new();
-    let base = base_dir.join(extends);
-    candidates.push(base.clone());
-    if base.extension().is_none() {
-        candidates.push(Utf8PathBuf::from(format!("{base}.json")));
-    }
-    candidates.push(base.join("tsconfig.json"));
-    candidates
-}
-
-fn follow_js_ts_reexports(
-    config: &ResolverConfig,
-    repo_root: &Utf8Path,
-    language: &str,
-    files: &HashSet<String>,
-    imported_name: &str,
-    depth: usize,
-    visited: &mut HashSet<(String, String)>,
-) -> Vec<(HashSet<String>, String)> {
-    if depth >= 4 {
-        return Vec::new();
-    }
-
-    let mut results = Vec::new();
-    for file in files {
-        if !visited.insert((file.clone(), imported_name.to_owned())) {
-            continue;
-        }
-        let abs_path = repo_root.join(file);
-        let Ok(source) = fs::read_to_string(abs_path.as_std_path()) else {
-            continue;
-        };
-        for (reexport_source, next_name) in js_ts_reexports_for_symbol(&source, imported_name) {
-            let binding = ImportBinding {
-                source: reexport_source,
-                local: next_name.clone(),
-                imported: Some(next_name.clone()),
-                kind: "named".to_owned(),
-                relative_level: 0,
-            };
-            let Some(next_files) =
-                resolve_import_files(config, repo_root, file, language, &binding)
-            else {
-                continue;
-            };
-            results.push((next_files.clone(), next_name.clone()));
-            results.extend(follow_js_ts_reexports(
-                config,
-                repo_root,
-                language,
-                &next_files,
-                &next_name,
-                depth + 1,
-                visited,
-            ));
-        }
-    }
-    results
-}
-
-fn js_ts_reexports_for_symbol(source: &str, symbol: &str) -> Vec<(String, String)> {
-    let mut results = Vec::new();
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with("export ") || !trimmed.contains(" from ") {
-            continue;
-        }
-        let Some(module_source) = quoted_module_source(trimmed) else {
-            continue;
-        };
-
-        if trimmed.starts_with("export * from ") {
-            results.push((module_source.to_owned(), symbol.to_owned()));
-            continue;
-        }
-
-        let Some(open) = trimmed.find('{') else {
-            continue;
-        };
-        let Some(close) = trimmed[open + 1..].find('}') else {
-            continue;
-        };
-        let clause = &trimmed[open + 1..open + 1 + close];
-        for spec in clause
-            .split(',')
-            .map(str::trim)
-            .filter(|spec| !spec.is_empty())
-        {
-            let (local, exported) = if let Some((left, right)) = spec.split_once(" as ") {
-                (left.trim(), right.trim())
-            } else {
-                (spec, spec)
-            };
-            if exported == symbol {
-                results.push((module_source.to_owned(), local.to_owned()));
-            }
-        }
-    }
-    results
-}
-
-fn quoted_module_source(input: &str) -> Option<&str> {
-    let start = input.find(['"', '\''])?;
-    let quote = input.as_bytes()[start] as char;
-    let rest = &input[start + 1..];
-    let end = rest.find(quote)?;
-    Some(&rest[..end])
-}
-
-fn normalize_relative_path(path: Utf8PathBuf) -> Utf8PathBuf {
-    let mut normalized = Utf8PathBuf::new();
-    for component in path.components() {
-        match component.as_str() {
-            "." => {}
-            ".." => {
-                normalized.pop();
-            }
-            part => normalized.push(part),
-        }
-    }
-    normalized
 }

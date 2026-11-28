@@ -20,6 +20,9 @@ use crate::traits::{LangParser, ParseContext};
 
 const PHP_QUERY: &str = include_str!("../../queries/php.scm");
 
+/// Bump when PHP extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 pub struct PhpParser {
     language: tree_sitter::Language,
 }

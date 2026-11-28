@@ -7,9 +7,7 @@ use atlas_core::{
     graph_health_error_suggestions, select_graph_health_error_code,
 };
 use atlas_parser::ParserRegistry;
-use atlas_repo::{
-    changed_files, find_repo_root, hash_file, stable_repo_fingerprint, stable_repo_id,
-};
+use atlas_repo::{changed_files, hash_file, stable_repo_fingerprint, stable_repo_id};
 use atlas_store_sqlite::Store;
 use camino::Utf8Path;
 
@@ -493,8 +491,7 @@ fn status_fail_closed_payload(
 
 pub fn run_status(cli: &Cli) -> Result<()> {
     let repo = resolve_repo(cli)?;
-    let repo_root_path =
-        find_repo_root(Utf8Path::new(&repo)).context("cannot find git repo root")?;
+    let repo_root_path = Utf8Path::new(&repo).to_owned();
     let repo_root = repo_root_path.as_path();
     let db_path = db_path(cli, &repo);
 

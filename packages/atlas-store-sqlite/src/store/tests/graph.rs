@@ -632,6 +632,50 @@ fn impact_radius_reports_traversal_edge_cap() {
 }
 
 #[test]
+fn delete_edges_by_tier_prefix_is_repo_scoped() {
+    let mut store = open_in_memory();
+    for repo_id in ["repo-a", "repo-b"] {
+        let node = make_node(NodeKind::Function, "run", "run", "a.rs", "rust");
+        let mut file_edge = make_edge(EdgeKind::Imports, "a.rs", "b.rs", "a.rs");
+        file_edge.confidence_tier = Some("import_file".to_owned());
+        let mut symbol_edge = make_edge(EdgeKind::Imports, "a.rs", "b.rs::fn::f", "a.rs");
+        symbol_edge.confidence_tier = Some("import_symbol".to_owned());
+        let mut calls_edge = make_edge(EdgeKind::Calls, "a.rs", "b.rs::fn::g", "a.rs");
+        calls_edge.confidence_tier = Some("definite".to_owned());
+        store
+            .replace_file_graph_for_repo(
+                repo_id,
+                "a.rs",
+                "h",
+                None,
+                None,
+                &[node],
+                &[file_edge, symbol_edge, calls_edge],
+            )
+            .unwrap();
+    }
+
+    let removed = store
+        .delete_edges_by_tier_prefix_for_repo("repo-a", "import_")
+        .unwrap();
+    assert_eq!(removed, 2);
+    let remaining = store.edges_by_file_for_repo("repo-a", "a.rs").unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].kind, EdgeKind::Calls);
+    assert_eq!(
+        store
+            .edges_by_file_for_repo("repo-b", "a.rs")
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+// -------------------------------------------------------------------------
+// find_dependents_for_qnames
+// -------------------------------------------------------------------------
+
+#[test]
 fn repo_scoped_file_reads_and_edge_rewrite_preserve_other_repo() {
     let mut store = open_in_memory();
     for repo_id in ["repo-a", "repo-b"] {

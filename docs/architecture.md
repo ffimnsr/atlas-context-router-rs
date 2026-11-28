@@ -292,6 +292,39 @@ derives every new label at read time. No new store is introduced.
   section evidence; ambiguity is counted and never guessed. The mention pass
   runs at the end of both build and update.
 
+### Resolved imports and heritage
+
+Two derived-edge passes run at the end of every build, update, and watch batch,
+after owner graphs are refreshed and before call-target reconciliation:
+
+- **Imports.** Each import binding resolves to repo files (`import_file`, 1.0)
+  and to a unique symbol (`import_symbol`, 0.95), following named and wildcard
+  re-exports up to depth 3. Unresolved files keep the original import-node
+  scaffolding edge; resolved files replace it with a `contains` link so import
+  declarations stay queryable without polluting dependency edges. Counts are
+  reported in build/update summaries.
+- **Heritage.** Class/interface nodes carry `extra_json.bases`; the pass emits
+  `extends`/`implements` with `heritage_same_file` (1.0), `heritage_import`
+  (0.9), or `heritage_same_package` (0.8, static-language only) tiers. Python
+  has no implicit cross-module scope, so an unimported base never guesses and
+  stays unresolved. Java resolves same-package bases (including nested
+  owner-chain names) and never emits a self-loop; wildcard re-exports are
+  followed deterministically. Unresolved bases emit nothing and are counted.
+- **Java calls.** After import and heritage, a Java type index resolves typed
+  receivers (fields, parameters, locals, `this`/`super`, `new`, static type
+  references) through the inheritance chain; constructor calls target the
+  class node and interface `extends` clauses are captured.
+- **Python calls.** Function-local imports, class-body field sources,
+  container initializers, decorator calls, `super()`, and constructor-assigned
+  locals feed import-aware resolution; an unknown receiver never guesses a
+  repo-unique method.
+
+Both passes delete their own tier prefix before re-emission, sort inputs, and
+emit only on unique targets, so repeated runs are idempotent and deterministic.
+Python, JavaScript/TypeScript, and Java parsers record the metadata these
+passes need; the default registry bundles java, cpp, csharp, php, ruby, scala,
+and bash alongside the original twelve languages.
+
 ### Rationale, decisions, and config ingest
 
 - `// NOTE:`, `// WHY:`, `// HACK:`, and `/* RATIONALE:` forms plus attached doc

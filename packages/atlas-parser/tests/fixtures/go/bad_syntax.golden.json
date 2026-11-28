@@ -1,83 +1,83 @@
 {
-  "edges": [
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/go/bad_syntax.go",
-      "id": 0,
-      "kind": "contains",
-      "line": 1,
-      "source_qn": "fixtures/go/bad_syntax.go",
-      "target_qn": "fixtures/go/bad_syntax.go::package::sample"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/go/bad_syntax.go",
-      "id": 0,
-      "kind": "contains",
-      "line": 3,
-      "source_qn": "fixtures/go/bad_syntax.go::package::sample",
-      "target_qn": "fixtures/go/bad_syntax.go::fn::broken"
-    }
-  ],
-  "hash": "fixture-hash",
+  "path": "fixtures/go/bad_syntax.go",
   "language": "go",
+  "hash": "fixture-hash",
+  "size": 90,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/go/bad_syntax.go",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "go",
-      "line_end": 6,
-      "line_start": 1,
-      "modifiers": null,
       "name": "bad_syntax.go",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/go/bad_syntax.go",
-      "return_type": null
-    },
-    {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
       "file_path": "fixtures/go/bad_syntax.go",
-      "id": 0,
-      "is_test": false,
-      "kind": "package",
-      "language": "go",
-      "line_end": 1,
       "line_start": 1,
-      "modifiers": null,
-      "name": "sample",
+      "line_end": 6,
+      "language": "go",
+      "parent_name": null,
       "params": null,
-      "parent_name": "fixtures/go/bad_syntax.go",
-      "qualified_name": "fixtures/go/bad_syntax.go::package::sample",
-      "return_type": null
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/go/bad_syntax.go",
       "id": 0,
-      "is_test": false,
-      "kind": "function",
+      "kind": "package",
+      "name": "sample",
+      "qualified_name": "fixtures/go/bad_syntax.go::package::sample",
+      "file_path": "fixtures/go/bad_syntax.go",
+      "line_start": 1,
+      "line_end": 1,
       "language": "go",
-      "line_end": 3,
-      "line_start": 3,
+      "parent_name": "fixtures/go/bad_syntax.go",
+      "params": null,
+      "return_type": null,
       "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "function",
       "name": "broken",
-      "params": "(name string)",
-      "parent_name": "fixtures/go/bad_syntax.go::package::sample",
       "qualified_name": "fixtures/go/bad_syntax.go::fn::broken",
-      "return_type": "string"
+      "file_path": "fixtures/go/bad_syntax.go",
+      "line_start": 3,
+      "line_end": 3,
+      "language": "go",
+      "parent_name": "fixtures/go/bad_syntax.go::package::sample",
+      "params": "(name string)",
+      "return_type": "string",
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/go/bad_syntax.go",
-  "size": 90
+  "edges": [
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/go/bad_syntax.go",
+      "target_qn": "fixtures/go/bad_syntax.go::package::sample",
+      "file_path": "fixtures/go/bad_syntax.go",
+      "line": 1,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/go/bad_syntax.go::package::sample",
+      "target_qn": "fixtures/go/bad_syntax.go::fn::broken",
+      "file_path": "fixtures/go/bad_syntax.go",
+      "line": 3,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    }
+  ]
 }

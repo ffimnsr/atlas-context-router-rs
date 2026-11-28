@@ -1,7 +1,7 @@
 //! Java parser backed by `tree-sitter-java`.
 //! Grammar source: `tree-sitter/tree-sitter-java`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use atlas_core::{Edge, EdgeKind, Node, NodeId, NodeKind, ParsedFile};
 use tree_sitter::Node as TsNode;
@@ -17,7 +17,15 @@ use crate::traits::{LangParser, ParseContext};
 // - keep public parser API, graph schema, and output contracts unchanged during query migration
 // - move tree-sitter syntax matching only into shared @atlas.* query captures
 
-const JAVA_QUERY: &str = include_str!("../../queries/java.scm");
+const JAVA_QUERY: &str = include_str!("../../../queries/java.scm");
+
+mod calls;
+
+/// Bump when Java extraction rules change; reason: r7 captures interface
+/// extends clauses, r6 owner-chain qualified names, field/constructor nodes,
+/// and typed call-site metadata, r5 call metadata, r4 import bindings, r3
+/// superclass names, r2 base types.
+pub const EXTRACTOR_REVISION: u32 = 7;
 
 pub struct JavaParser {
     language: tree_sitter::Language,
@@ -48,8 +56,10 @@ struct JavaSyntaxFacts {
     enums: HashSet<JavaNodeKey>,
     annotation_types: HashSet<JavaNodeKey>,
     methods: HashSet<JavaNodeKey>,
-    _fields: HashSet<JavaNodeKey>,
+    constructors: HashSet<JavaNodeKey>,
+    fields: HashSet<JavaNodeKey>,
     calls: HashSet<JavaNodeKey>,
+    creations: HashSet<JavaNodeKey>,
 }
 
 impl JavaSyntaxFacts {
@@ -88,11 +98,17 @@ impl JavaSyntaxFacts {
                     "atlas.definition.method" => {
                         facts.methods.insert(key);
                     }
+                    "atlas.definition.constructor" => {
+                        facts.constructors.insert(key);
+                    }
                     "atlas.definition.variable" => {
-                        facts._fields.insert(key);
+                        facts.fields.insert(key);
                     }
                     "atlas.call" => {
                         facts.calls.insert(key);
+                    }
+                    "atlas.call.constructor" => {
+                        facts.creations.insert(key);
                     }
                     _ => {}
                 }
@@ -148,9 +164,9 @@ impl LangParser for JavaParser {
                 );
             }
 
-            let method_map = method_qn_map(&nodes);
+            let method_map = calls::local_type_index(ctx.rel_path, &nodes);
             let mut call_edges = Vec::new();
-            walk_method_calls(root, ctx, &facts, &method_map, None, &mut call_edges);
+            calls::emit_call_edges(root, ctx, &method_map, &mut call_edges);
             edges.extend(call_edges);
         }
 
@@ -174,7 +190,7 @@ fn visit_java_node(
     ctx: &ParseContext<'_>,
     facts: &JavaSyntaxFacts,
     parent_qn: &str,
-    current_type: Option<&str>,
+    type_path: Option<&str>,
     import_index: &mut usize,
     annotation_index: &mut usize,
     nodes: &mut Vec<Node>,
@@ -189,12 +205,19 @@ fn visit_java_node(
         emit_import(node, ctx, parent_qn, import_index, nodes, edges);
         return;
     }
+    if facts.fields.contains(&key) {
+        if let Some(owner_path) = type_path {
+            emit_field(node, ctx, parent_qn, owner_path, nodes, edges);
+        }
+        return;
+    }
     if facts.classes.contains(&key) {
         emit_type(
             node,
             ctx,
             facts,
             parent_qn,
+            type_path,
             "class",
             NodeKind::Class,
             import_index,
@@ -210,6 +233,7 @@ fn visit_java_node(
             ctx,
             facts,
             parent_qn,
+            type_path,
             "interface",
             NodeKind::Interface,
             import_index,
@@ -225,6 +249,7 @@ fn visit_java_node(
             ctx,
             facts,
             parent_qn,
+            type_path,
             "enum",
             NodeKind::Enum,
             import_index,
@@ -240,6 +265,7 @@ fn visit_java_node(
             ctx,
             facts,
             parent_qn,
+            type_path,
             "annotation_type",
             NodeKind::Interface,
             import_index,
@@ -250,17 +276,23 @@ fn visit_java_node(
         return;
     }
     if facts.methods.contains(&key)
-        && let Some(owner_name) = current_type
+        && let Some(owner_path) = type_path
     {
         emit_method(
             node,
             ctx,
             parent_qn,
-            owner_name,
+            owner_path,
             annotation_index,
             nodes,
             edges,
         );
+        return;
+    }
+    if facts.constructors.contains(&key)
+        && let Some(owner_path) = type_path
+    {
+        emit_constructor(node, ctx, parent_qn, owner_path, nodes, edges);
         return;
     }
 
@@ -271,7 +303,7 @@ fn visit_java_node(
             ctx,
             facts,
             parent_qn,
-            current_type,
+            type_path,
             import_index,
             annotation_index,
             nodes,
@@ -316,12 +348,86 @@ fn emit_package(
     Some(qn)
 }
 
+fn type_like_kind(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Class | NodeKind::Interface | NodeKind::Struct | NodeKind::Trait | NodeKind::Enum
+    )
+}
+
+fn java_type_bases(node: TsNode<'_>, source: &[u8]) -> Vec<(String, String)> {
+    let mut bases: Vec<(String, String)> = Vec::new();
+    let mut push = |name: String, kind: &str| {
+        if name.is_empty() || bases.iter().any(|(existing, _)| existing == &name) {
+            return;
+        }
+        bases.push((name, kind.to_owned()));
+    };
+
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "superclass" => {
+                let text = node_text(child, source)
+                    .trim()
+                    .trim_start_matches("extends")
+                    .trim()
+                    .split('<')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                push(text, "extends");
+            }
+            "super_interfaces" => {
+                let mut names = Vec::new();
+                collect_java_types(child, source, &mut names);
+                for name in names {
+                    push(name, "implements");
+                }
+            }
+            "extends_interfaces" => {
+                let mut names = Vec::new();
+                collect_java_types(child, source, &mut names);
+                for name in names {
+                    push(name, "extends");
+                }
+            }
+            _ => {}
+        }
+    }
+    bases
+}
+
+fn collect_java_types(node: TsNode<'_>, source: &[u8], names: &mut Vec<String>) {
+    match node.kind() {
+        "type_identifier" | "scoped_type_identifier" | "generic_type" => {
+            let name = node_text(node, source)
+                .split('<')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        _ => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                collect_java_types(child, source, names);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_type(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
     facts: &JavaSyntaxFacts,
     parent_qn: &str,
+    enclosing_type: Option<&str>,
     qn_prefix: &str,
     kind: NodeKind,
     import_index: &mut usize,
@@ -335,8 +441,24 @@ fn emit_type(
     else {
         return;
     };
-    let qn = format!("{}::{}::{}", ctx.rel_path, qn_prefix, name);
+    // SCIP-derived answer keys qualify nested types by owner chain
+    // (`Outer.Inner`), so QNs keep the same dotted path.
+    let type_path = match enclosing_type {
+        Some(owner) => format!("{owner}.{name}"),
+        None => name.clone(),
+    };
+    let qn = format!("{}::{}::{}", ctx.rel_path, qn_prefix, type_path);
     let line = start_line(node);
+    let bases = java_type_bases(node, ctx.source);
+    let mut extra = serde_json::Value::Null;
+    if !bases.is_empty() {
+        extra = serde_json::json!({
+            "bases": bases
+                .iter()
+                .map(|(base, kind)| serde_json::json!({ "name": base, "kind": kind }))
+                .collect::<Vec<_>>(),
+        });
+    }
     nodes.push(Node {
         id: NodeId::UNSET,
         kind,
@@ -352,10 +474,30 @@ fn emit_type(
         modifiers: None,
         is_test: false,
         file_hash: ctx.file_hash.to_owned(),
-        extra_json: serde_json::Value::Null,
+        extra_json: extra,
         repo_provenance: None,
     });
     edges.push(contains_edge(parent_qn, &qn, ctx.rel_path, line));
+    for (base, kind) in &bases {
+        if let Some(target) = resolve_same_file_type(nodes, &type_path, base) {
+            edges.push(Edge {
+                id: 0,
+                kind: if kind == "implements" {
+                    EdgeKind::Implements
+                } else {
+                    EdgeKind::Extends
+                },
+                source_qn: qn.clone(),
+                target_qn: target.qualified_name.clone(),
+                file_path: ctx.rel_path.to_owned(),
+                line: Some(line),
+                confidence: 1.0,
+                confidence_tier: Some("heritage_same_file".to_owned()),
+                extra_json: serde_json::json!({ "base": base }),
+                repo_provenance: None,
+            });
+        }
+    }
     emit_annotations(node, ctx, &qn, annotation_index, nodes, edges);
 
     if let Some(body) = node.child_by_field_name("body") {
@@ -366,7 +508,7 @@ fn emit_type(
                 ctx,
                 facts,
                 &qn,
-                Some(&name),
+                Some(&type_path),
                 import_index,
                 annotation_index,
                 nodes,
@@ -376,11 +518,55 @@ fn emit_type(
     }
 }
 
+/// Resolve a declared base type against already-emitted same-file types.
+///
+/// Nested bases prefer the enclosing type chain, and the type itself is never
+/// a candidate (that was the source of self-loop heritage edges).
+fn resolve_same_file_type<'a>(nodes: &'a [Node], owner_path: &str, base: &str) -> Option<&'a Node> {
+    let base = base.trim();
+    if base.is_empty() {
+        return None;
+    }
+    let type_tail = |node: &Node| -> Option<String> {
+        let (_, rest) = node.qualified_name.split_once("::")?;
+        let (_, tail) = rest.split_once("::")?;
+        Some(tail.to_owned())
+    };
+    let owner_parent = owner_path.rsplit_once('.').map(|(parent, _)| parent);
+    let matches: Vec<&Node> = nodes
+        .iter()
+        .filter(|node| type_like_kind(node.kind))
+        .filter(|node| type_tail(node).is_some_and(|tail| tail != owner_path))
+        .filter(|node| {
+            type_tail(node).is_some_and(|tail| tail == base || tail.ends_with(&format!(".{base}")))
+        })
+        .collect();
+    if let Some(parent) = owner_parent {
+        let scoped: Vec<&Node> = matches
+            .iter()
+            .copied()
+            .filter(|node| {
+                type_tail(node).is_some_and(|tail| tail.starts_with(&format!("{parent}.")))
+            })
+            .collect();
+        if scoped.len() == 1 {
+            return scoped.into_iter().next();
+        }
+        if !scoped.is_empty() {
+            return None;
+        }
+    }
+    if matches.len() == 1 {
+        return matches.into_iter().next();
+    }
+    None
+}
+
 fn emit_method(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
     parent_qn: &str,
-    owner_name: &str,
+    owner_path: &str,
     annotation_index: &mut usize,
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
@@ -391,7 +577,7 @@ fn emit_method(
     else {
         return;
     };
-    let qn = format!("{}::method::{}.{}", ctx.rel_path, owner_name, name);
+    let qn = format!("{}::method::{}.{}", ctx.rel_path, owner_path, name);
     let line = start_line(node);
     nodes.push(Node {
         id: NodeId::UNSET,
@@ -419,6 +605,119 @@ fn emit_method(
     emit_annotations(node, ctx, &qn, annotation_index, nodes, edges);
 }
 
+fn emit_constructor(
+    node: TsNode<'_>,
+    ctx: &ParseContext<'_>,
+    parent_qn: &str,
+    owner_path: &str,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) {
+    let qn = format!("{}::method::{}.<init>", ctx.rel_path, owner_path);
+    let line = start_line(node);
+    nodes.push(Node {
+        id: NodeId::UNSET,
+        kind: NodeKind::Method,
+        name: "<init>".to_owned(),
+        qualified_name: qn.clone(),
+        file_path: ctx.rel_path.to_owned(),
+        line_start: line,
+        line_end: end_line(node),
+        language: "java".to_owned(),
+        parent_name: Some(parent_qn.to_owned()),
+        params: node
+            .child_by_field_name("parameters")
+            .map(|params| node_text(params, ctx.source).to_owned()),
+        return_type: None,
+        modifiers: None,
+        is_test: false,
+        file_hash: ctx.file_hash.to_owned(),
+        extra_json: serde_json::json!({ "constructor": true }),
+        repo_provenance: None,
+    });
+    edges.push(contains_edge(parent_qn, &qn, ctx.rel_path, line));
+}
+
+fn emit_field(
+    node: TsNode<'_>,
+    ctx: &ParseContext<'_>,
+    parent_qn: &str,
+    owner_path: &str,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) {
+    let declared_type = node
+        .child_by_field_name("type")
+        .map(|type_node| base_type_name(node_text(type_node, ctx.source)))
+        .unwrap_or_default();
+    let mut cursor = node.walk();
+    for declarator in node.named_children(&mut cursor) {
+        if declarator.kind() != "variable_declarator" {
+            continue;
+        }
+        let Some(field_name) = declarator
+            .child_by_field_name("name")
+            .map(|name_node| node_text(name_node, ctx.source).to_owned())
+        else {
+            continue;
+        };
+        let qn = format!("{}::field::{}.{}", ctx.rel_path, owner_path, field_name);
+        let line = start_line(declarator);
+        nodes.push(Node {
+            id: NodeId::UNSET,
+            kind: NodeKind::Variable,
+            name: field_name,
+            qualified_name: qn.clone(),
+            file_path: ctx.rel_path.to_owned(),
+            line_start: line,
+            line_end: end_line(declarator),
+            language: "java".to_owned(),
+            parent_name: Some(parent_qn.to_owned()),
+            params: None,
+            return_type: Some(declared_type.clone()),
+            modifiers: None,
+            is_test: false,
+            file_hash: ctx.file_hash.to_owned(),
+            extra_json: serde_json::json!({
+                "kind": "field",
+                "type": declared_type,
+            }),
+            repo_provenance: None,
+        });
+        edges.push(contains_edge(parent_qn, &qn, ctx.rel_path, line));
+    }
+}
+
+/// Strip generics, array suffixes, annotations, and varargs from a declared
+/// type so the receiver hint is a plain (possibly dotted) type name.
+pub(super) fn base_type_name(text: &str) -> String {
+    let mut cleaned = String::new();
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => cleaned.push(ch),
+            _ => {}
+        }
+    }
+    let cleaned = cleaned
+        .split('[')
+        .next()
+        .unwrap_or("")
+        .replace("...", "")
+        .replace("@", " ");
+    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    tokens
+        .last()
+        .map(|token| {
+            token
+                .trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '.')
+                .to_owned()
+        })
+        .unwrap_or_default()
+}
+
 fn emit_import(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
@@ -427,12 +726,37 @@ fn emit_import(
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
 ) {
-    let Some(name) = child_name_or_text(
-        node,
-        ctx.source,
-        &["scoped_identifier", "identifier", "asterisk"],
-    ) else {
+    let full = node_text(node, ctx.source)
+        .trim()
+        .trim_start_matches("import")
+        .trim()
+        .trim_start_matches("static")
+        .trim()
+        .trim_end_matches(';')
+        .trim();
+    if full.is_empty() {
         return;
+    }
+    let static_import = node_text(node, ctx.source).contains("import static");
+    let wildcard = full.ends_with(".*");
+    let (source, bindings) = if wildcard {
+        (
+            full.trim_end_matches(".*").to_owned(),
+            serde_json::json!([{"local": "*", "imported": serde_json::Value::Null, "kind": "wildcard"}]),
+        )
+    } else {
+        let local = full.rsplit('.').next().unwrap_or(full);
+        let source = if static_import {
+            full.rsplit_once('.')
+                .map(|(owner, _)| owner)
+                .unwrap_or(full)
+        } else {
+            full
+        };
+        (
+            source.to_owned(),
+            serde_json::json!([{"local": local, "imported": local, "kind": "from"}]),
+        )
     };
     *import_index += 1;
     let qn = format!("{}::import::java:{}", ctx.rel_path, *import_index);
@@ -440,7 +764,7 @@ fn emit_import(
     nodes.push(Node {
         id: NodeId::UNSET,
         kind: NodeKind::Import,
-        name: name.clone(),
+        name: full.to_owned(),
         qualified_name: qn.clone(),
         file_path: ctx.rel_path.to_owned(),
         line_start: line,
@@ -452,7 +776,11 @@ fn emit_import(
         modifiers: None,
         is_test: false,
         file_hash: ctx.file_hash.to_owned(),
-        extra_json: serde_json::json!({ "imported": name }),
+        extra_json: serde_json::json!({
+            "imported": full,
+            "source": source,
+            "bindings": bindings,
+        }),
         repo_provenance: None,
     });
     edges.push(contains_edge(parent_qn, &qn, ctx.rel_path, line));
@@ -513,52 +841,6 @@ fn emit_annotations(
             repo_provenance: None,
         });
         edges.push(contains_edge(owner_qn, &qn, ctx.rel_path, line));
-    }
-}
-
-fn method_qn_map(nodes: &[Node]) -> HashMap<String, String> {
-    nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Method)
-        .map(|node| (node.name.clone(), node.qualified_name.clone()))
-        .collect()
-}
-
-fn walk_method_calls(
-    node: TsNode<'_>,
-    ctx: &ParseContext<'_>,
-    facts: &JavaSyntaxFacts,
-    methods: &HashMap<String, String>,
-    current_method: Option<String>,
-    edges: &mut Vec<Edge>,
-) {
-    let mut next_method = current_method;
-    let key = node_key(node);
-    if facts.methods.contains(&key) {
-        if let Some(name_node) = node.child_by_field_name("name") {
-            let name = node_text(name_node, ctx.source);
-            next_method = methods.get(name).cloned();
-        }
-    } else if facts.calls.contains(&key)
-        && let Some(owner_qn) = next_method.as_ref()
-        && let Some(name_node) = node.child_by_field_name("name")
-    {
-        let callee = node_text(name_node, ctx.source);
-        if let Some(target_qn) = methods.get(callee) {
-            edges.push(tier_edge(
-                EdgeKind::Calls,
-                owner_qn,
-                target_qn,
-                ctx.rel_path,
-                start_line(node),
-                "same_file",
-            ));
-        }
-    }
-
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        walk_method_calls(child, ctx, facts, methods, next_method.clone(), edges);
     }
 }
 
@@ -635,8 +917,107 @@ mod tests {
     }
 
     #[test]
+    fn interface_extends_clauses_are_captured() {
+        let pf = parse(
+            "package demo;\ninterface A {}\ninterface B extends A {}\ninterface C extends A, B {}\n",
+        );
+        let bases = |name: &str| -> Vec<String> {
+            pf.nodes
+                .iter()
+                .find(|node| node.name == name && node.kind == NodeKind::Interface)
+                .and_then(|node| node.extra_json.get("bases"))
+                .and_then(|value| value.as_array())
+                .map(|bases| {
+                    bases
+                        .iter()
+                        .filter_map(|base| base.get("name").and_then(|v| v.as_str()))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(bases("B"), vec!["A"]);
+        assert_eq!(bases("C"), vec!["A", "B"]);
+    }
+
+    #[test]
     fn bundled_query_validates() {
         let language: tree_sitter::Language = tree_sitter_java::LANGUAGE.into();
         validate_query(&language).expect("java query should validate");
+    }
+
+    #[test]
+    fn nested_types_use_owner_chain_qns_and_resolve_same_file_calls() {
+        let pf = parse(
+            "package demo;\nclass Outer {\n  static class Inner { void m() {} }\n  void run() { new Inner().m(); }\n}\n",
+        );
+        assert!(pf.nodes.iter().any(|node| {
+            node.kind == NodeKind::Class
+                && node.qualified_name == "src/Main.java::class::Outer.Inner"
+        }));
+        assert!(pf.nodes.iter().any(|node| {
+            node.kind == NodeKind::Method
+                && node.qualified_name == "src/Main.java::method::Outer.Inner.m"
+        }));
+        assert!(pf.edges.iter().any(|edge| {
+            edge.kind == EdgeKind::Calls
+                && edge.source_qn == "src/Main.java::method::Outer.run"
+                && edge.target_qn == "src/Main.java::class::Outer.Inner"
+                && edge.confidence_tier.as_deref() == Some("same_file")
+        }));
+        assert!(pf.edges.iter().any(|edge| {
+            edge.kind == EdgeKind::Calls
+                && edge.source_qn == "src/Main.java::method::Outer.run"
+                && edge.target_qn == "src/Main.java::method::Outer.Inner.m"
+        }));
+    }
+
+    #[test]
+    fn fields_and_constructors_carry_receiver_metadata() {
+        let pf = parse(
+            "class A {\n  B b = new B();\n  A() { helper(); }\n  void helper() {}\n  void use(B p) { b.g(); p.g(); }\n}\nclass B { void g() {} }\n",
+        );
+        assert!(pf.nodes.iter().any(|node| {
+            node.kind == NodeKind::Variable
+                && node.qualified_name == "src/Main.java::field::A.b"
+                && node.extra_json.get("type").and_then(|v| v.as_str()) == Some("B")
+        }));
+        assert!(pf.nodes.iter().any(|node| {
+            node.kind == NodeKind::Method
+                && node.qualified_name == "src/Main.java::method::A.<init>"
+        }));
+        // Field initializer constructor call is attributed to the field.
+        assert!(pf.edges.iter().any(|edge| {
+            edge.kind == EdgeKind::Calls
+                && edge.source_qn == "src/Main.java::field::A.b"
+                && edge.target_qn == "src/Main.java::class::B"
+        }));
+        // Constructor body call is attributed to `<init>`.
+        assert!(pf.edges.iter().any(|edge| {
+            edge.kind == EdgeKind::Calls
+                && edge.source_qn == "src/Main.java::method::A.<init>"
+                && edge.target_qn == "src/Main.java::method::A.helper"
+        }));
+        // Field and parameter receivers resolve to B.g; implicit receiver in A
+        // stays typed to A for the engine to reject.
+        let g_calls: Vec<&Edge> = pf
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == EdgeKind::Calls && edge.target_qn.ends_with("::method::B.g")
+            })
+            .collect();
+        assert_eq!(g_calls.len(), 2);
+        assert!(pf.edges.iter().any(|edge| {
+            edge.extra_json
+                .get("receiver_kind")
+                .and_then(|v| v.as_str())
+                == Some("new")
+                && edge
+                    .extra_json
+                    .get("receiver_type")
+                    .and_then(|v| v.as_str())
+                    == Some("B")
+        }));
     }
 }

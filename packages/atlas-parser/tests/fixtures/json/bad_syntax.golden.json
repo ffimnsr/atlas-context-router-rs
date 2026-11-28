@@ -1,26 +1,26 @@
 {
-  "edges": [],
-  "hash": "fixture-hash",
+  "path": "fixtures/json/bad_syntax.json",
   "language": "json",
+  "hash": "fixture-hash",
+  "size": 22,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/json/bad_syntax.json",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "json",
-      "line_end": 3,
-      "line_start": 1,
-      "modifiers": null,
       "name": "bad_syntax.json",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/json/bad_syntax.json",
-      "return_type": null
+      "file_path": "fixtures/json/bad_syntax.json",
+      "line_start": 1,
+      "line_end": 3,
+      "language": "json",
+      "parent_name": null,
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/json/bad_syntax.json",
-  "size": 22
+  "edges": []
 }

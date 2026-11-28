@@ -1,16 +1,24 @@
 use atlas_core::{Edge, EdgeKind, Node, NodeId, NodeKind, ParsedFile};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use tree_sitter::Node as TsNode;
 
 use crate::ast_helpers::{end_line, file_node, node_text, start_line};
-use crate::lang::common::{
-    call_edge, call_target, callable_qn_map, caller_simple_name, contains_edge,
+use crate::lang::common::{call_edge, contains_edge};
+use crate::lang::python_calls::{resolve_python_calls, resolve_same_file_class};
+use crate::lang::python_imports::{
+    emit_import, import_binding_json, import_from_relative_level, last_python_segment,
 };
 use crate::query_helpers::{compile_static_query, run_query};
 use crate::traits::{LangParser, ParseContext};
 
-/// Bump when Python extraction rules change; reason: initial revision.
-pub const EXTRACTOR_REVISION: u32 = 1;
+/// Bump when Python extraction rules change; reason: r12 constructor-assigned
+/// receiver types, r11 `super()` base resolution, r10 file-scoped container
+/// initializers, class-decorator file sources, and builtin `super` filtering;
+/// r9 test-tier call scope, r8 decorator call edges, r7 function-local imports
+/// and class-body field nodes, r6 nested owner-chain qualified names and
+/// module-scope/nested call sources, r5 typed self/cls calls, r4 base classes,
+/// r3 imports, r2 nested imports and module variables.
+pub const EXTRACTOR_REVISION: u32 = 12;
 // - manual extraction below owns declaration walks, scope and qualified-name rules, import/reference detection,
 //   call-edge heuristics, and source metadata attachment
 // - keep public parser API, graph schema, and output contracts unchanged during query migration
@@ -21,19 +29,19 @@ const PYTHON_QUERY: &str = include_str!("../../queries/python.scm");
 pub struct PythonParser;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct PythonNodeKey {
-    start_byte: usize,
-    end_byte: usize,
+pub(crate) struct PythonNodeKey {
+    pub(crate) start_byte: usize,
+    pub(crate) end_byte: usize,
 }
 
 #[derive(Debug, Default)]
-struct PythonSyntaxFacts {
-    imports: HashSet<PythonNodeKey>,
-    classes: HashSet<PythonNodeKey>,
-    functions: HashSet<PythonNodeKey>,
-    methods: HashSet<PythonNodeKey>,
+pub(crate) struct PythonSyntaxFacts {
+    pub(crate) imports: HashSet<PythonNodeKey>,
+    pub(crate) classes: HashSet<PythonNodeKey>,
+    pub(crate) functions: HashSet<PythonNodeKey>,
+    pub(crate) methods: HashSet<PythonNodeKey>,
     _assignments: HashSet<PythonNodeKey>,
-    calls: HashSet<PythonNodeKey>,
+    pub(crate) calls: HashSet<PythonNodeKey>,
 }
 
 impl PythonSyntaxFacts {
@@ -101,10 +109,12 @@ impl LangParser for PythonParser {
             let root = tree.root_node();
             let facts = PythonSyntaxFacts::extract(root, ctx.source)
                 .unwrap_or_else(|err| panic!("python query extraction failed: {err}"));
+            let mut seen_vars = HashSet::new();
             let mut cursor = root.walk();
             for child in root.children(&mut cursor) {
-                visit_toplevel(child, ctx, &facts, &mut nodes, &mut edges);
+                visit_toplevel(child, ctx, &facts, &mut seen_vars, &mut nodes, &mut edges);
             }
+            emit_all_imports(root, ctx, &facts, &mut nodes, &mut edges);
 
             // Second pass: same-file call resolution.
             let mut call_edges =
@@ -132,33 +142,107 @@ fn visit_toplevel(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
     facts: &PythonSyntaxFacts,
+    seen_vars: &mut HashSet<String>,
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
 ) {
     let key = node_key(node);
-    if facts.functions.contains(&key) {
+    if facts.functions.contains(&key)
+        && matches!(node.kind(), "function_definition" | "decorated_definition")
+    {
         if node.kind() == "decorated_definition" {
-            visit_decorated(node, ctx, facts, nodes, edges);
+            visit_decorated(node, ctx, nodes, edges);
         } else {
             visit_function(node, ctx, ctx.rel_path, false, nodes, edges);
         }
         return;
     }
-    if facts.classes.contains(&key) {
+    if facts.classes.contains(&key)
+        && matches!(node.kind(), "class_definition" | "decorated_definition")
+    {
         if node.kind() == "decorated_definition" {
-            visit_decorated(node, ctx, facts, nodes, edges);
+            visit_decorated(node, ctx, nodes, edges);
         } else {
-            visit_class(node, ctx, facts, nodes, edges);
+            visit_class(node, ctx, nodes, edges);
         }
         return;
     }
-    if facts.imports.contains(&key) {
+    if facts.imports.contains(&key)
+        && matches!(node.kind(), "import_statement" | "import_from_statement")
+    {
         match node.kind() {
             "import_statement" => visit_import(node, ctx, nodes, edges),
             "import_from_statement" => visit_import_from(node, ctx, nodes, edges),
             _ => {}
         }
+        return;
     }
+    match node.kind() {
+        // Imports are frequently guarded by try/except or conditionals.
+        "try_statement" | "if_statement" | "with_statement" | "for_statement"
+        | "while_statement" | "block" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                visit_toplevel(child, ctx, facts, seen_vars, nodes, edges);
+            }
+        }
+        "expression_statement" => {
+            visit_module_assignment(node, ctx, seen_vars, nodes, edges);
+        }
+        _ => {}
+    }
+}
+
+/// Emit a module-level variable for `NAME = value` / `NAME: T = value`.
+fn visit_module_assignment(
+    node: TsNode<'_>,
+    ctx: &ParseContext<'_>,
+    seen_vars: &mut HashSet<String>,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) {
+    let mut cursor = node.walk();
+    let assignment = node
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "assignment");
+    let Some(assignment) = assignment else {
+        return;
+    };
+    let Some(left) = assignment.child_by_field_name("left") else {
+        return;
+    };
+    if left.kind() != "identifier" {
+        return;
+    }
+    let name = node_text(left, ctx.source);
+    if name.is_empty() || !seen_vars.insert(name.to_owned()) {
+        return;
+    }
+    let qn = format!("{}::variable::{}", ctx.rel_path, name);
+    nodes.push(Node {
+        id: NodeId::UNSET,
+        kind: NodeKind::Variable,
+        name: name.to_owned(),
+        qualified_name: qn.clone(),
+        file_path: ctx.rel_path.to_owned(),
+        line_start: start_line(node),
+        line_end: end_line(node),
+        language: "python".to_owned(),
+        parent_name: Some(ctx.rel_path.to_owned()),
+        params: None,
+        return_type: None,
+        modifiers: None,
+        is_test: false,
+        file_hash: ctx.file_hash.to_owned(),
+        extra_json: serde_json::Value::Null,
+        repo_provenance: None,
+    });
+    edges.push(contains_edge(
+        ctx.rel_path,
+        &qn,
+        ctx.rel_path,
+        start_line(node),
+    ));
 }
 
 /// Parse a `function_definition`.
@@ -206,10 +290,19 @@ fn visit_function_with_decorators(
         (NodeKind::Function, "fn")
     };
 
-    let qn = if in_class {
-        // parent_qn = "<rel>::class::<ClassName>" — extract the last "::" segment.
-        let class_name = parent_qn.split("::").last().unwrap_or("Unknown");
-        format!("{}::{}::{}.{}", ctx.rel_path, type_prefix, class_name, name)
+    let qn = if in_class || parent_qn != ctx.rel_path {
+        let parent_tail = parent_qn.split("::").last().unwrap_or(name);
+        // A local function inside a method is keyed by its class, matching
+        // SCIP descriptors (`Class.local_func`), not the method chain.
+        let owner_path = if parent_qn.contains("::method::") {
+            parent_tail
+                .rsplit_once('.')
+                .map(|(owner, _)| owner)
+                .unwrap_or(parent_tail)
+        } else {
+            parent_tail
+        };
+        format!("{}::{}::{}.{}", ctx.rel_path, type_prefix, owner_path, name)
     } else {
         format!("{}::{}::{}", ctx.rel_path, type_prefix, name)
     };
@@ -245,23 +338,86 @@ fn visit_function_with_decorators(
         ctx.rel_path,
         start_line(node),
     ));
+    emit_decorator_calls(&qn, decorators, ctx, edges);
+
+    // Nested definitions inherit the owner chain (`outer.inner`), matching the
+    // SCIP-derived answer-key endpoint naming.
+    if let Some(body) = node.child_by_field_name("body") {
+        let mut cursor = body.walk();
+        for child in body.children(&mut cursor) {
+            match child.kind() {
+                "function_definition" => visit_function(child, ctx, &qn, false, nodes, edges),
+                "class_definition" => {
+                    visit_class_with_decorators(child, ctx, &[], &qn, nodes, edges)
+                }
+                "decorated_definition" => {
+                    let decorators = decorated_metadata(child, ctx.source);
+                    if let Some(def) = child.child_by_field_name("definition") {
+                        match def.kind() {
+                            "function_definition" => visit_function_with_decorators(
+                                def,
+                                ctx,
+                                &qn,
+                                false,
+                                &decorators,
+                                nodes,
+                                edges,
+                            ),
+                            "class_definition" => visit_class_with_decorators(
+                                def,
+                                ctx,
+                                &decorators,
+                                &qn,
+                                nodes,
+                                edges,
+                            ),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn visit_class(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
-    facts: &PythonSyntaxFacts,
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
 ) {
-    visit_class_with_decorators(node, ctx, facts, &[], nodes, edges);
+    visit_class_with_decorators(node, ctx, &[], ctx.rel_path, nodes, edges);
+}
+
+/// Base-class names from a Python `class Foo(Base, mod.Mixin):` header.
+fn python_class_bases(node: TsNode<'_>, source: &[u8]) -> Vec<String> {
+    let Some(superclasses) = node.child_by_field_name("superclasses") else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut cursor = superclasses.walk();
+    for child in superclasses.named_children(&mut cursor) {
+        if child.kind() == "keyword_argument" {
+            continue;
+        }
+        let text = node_text(child, source).trim();
+        if text.is_empty() {
+            continue;
+        }
+        let name = text.split('[').next().unwrap_or(text).trim().to_owned();
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 fn visit_class_with_decorators(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
-    facts: &PythonSyntaxFacts,
     decorators: &[serde_json::Value],
+    parent_qn: &str,
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
 ) {
@@ -273,7 +429,27 @@ fn visit_class_with_decorators(
         return;
     }
 
-    let qn = format!("{}::class::{}", ctx.rel_path, name);
+    let owner_path = if parent_qn == ctx.rel_path {
+        name.to_owned()
+    } else {
+        format!("{}.{}", parent_qn.split("::").last().unwrap_or(name), name)
+    };
+    let qn = format!("{}::class::{}", ctx.rel_path, owner_path);
+    let bases = python_class_bases(node, ctx.source);
+    let mut extra = decorator_extra_json(decorators);
+    if !bases.is_empty() {
+        let mut object = extra.as_object().cloned().unwrap_or_default();
+        object.insert(
+            "bases".to_owned(),
+            serde_json::Value::Array(
+                bases
+                    .iter()
+                    .map(|base| serde_json::json!({ "name": base, "kind": "extends" }))
+                    .collect(),
+            ),
+        );
+        extra = serde_json::Value::Object(object);
+    }
 
     nodes.push(Node {
         id: NodeId::UNSET,
@@ -284,62 +460,160 @@ fn visit_class_with_decorators(
         line_start: start_line(node),
         line_end: end_line(node),
         language: "python".to_owned(),
-        parent_name: Some(ctx.rel_path.to_owned()),
+        parent_name: Some(parent_qn.to_owned()),
         params: None,
         return_type: None,
         modifiers: None,
         is_test: name.starts_with("Test"),
         file_hash: ctx.file_hash.to_owned(),
-        extra_json: decorator_extra_json(decorators),
+        extra_json: extra,
         repo_provenance: None,
     });
     edges.push(contains_edge(
-        ctx.rel_path,
+        parent_qn,
         &qn,
         ctx.rel_path,
         start_line(node),
     ));
+    // Class-level decorators are attributed to the file by the answer key;
+    // method-level decorators keep the method as the call source.
+    emit_decorator_calls(ctx.rel_path, decorators, ctx, edges);
+    for base in &bases {
+        if let Some(target_qn) = resolve_same_file_class(nodes, &owner_path, base) {
+            edges.push(Edge {
+                id: 0,
+                kind: EdgeKind::Extends,
+                source_qn: qn.clone(),
+                target_qn,
+                file_path: ctx.rel_path.to_owned(),
+                line: Some(start_line(node)),
+                confidence: 1.0,
+                confidence_tier: Some("heritage_same_file".to_owned()),
+                extra_json: serde_json::json!({ "base": base }),
+                repo_provenance: None,
+            });
+        }
+    }
 
     // Walk class body for methods and nested class defs.
     if let Some(body) = node.child_by_field_name("body") {
         let mut cursor = body.walk();
         for child in body.children(&mut cursor) {
-            let child_key = node_key(child);
-            if facts.methods.contains(&child_key) {
-                if child.kind() == "function_definition" {
-                    visit_function(child, ctx, &qn, true, nodes, edges);
-                } else if child.kind() == "decorated_definition" {
+            match child.kind() {
+                "function_definition" => visit_function(child, ctx, &qn, true, nodes, edges),
+                "class_definition" => {
+                    visit_class_with_decorators(child, ctx, &[], &qn, nodes, edges)
+                }
+                "decorated_definition" => {
                     let decorators = decorated_metadata(child, ctx.source);
-                    if let Some(def) = child.child_by_field_name("definition")
-                        && def.kind() == "function_definition"
-                    {
-                        visit_function_with_decorators(
-                            def,
-                            ctx,
-                            &qn,
-                            true,
-                            &decorators,
-                            nodes,
-                            edges,
-                        );
+                    if let Some(def) = child.child_by_field_name("definition") {
+                        match def.kind() {
+                            "function_definition" => visit_function_with_decorators(
+                                def,
+                                ctx,
+                                &qn,
+                                true,
+                                &decorators,
+                                nodes,
+                                edges,
+                            ),
+                            "class_definition" => visit_class_with_decorators(
+                                def,
+                                ctx,
+                                &decorators,
+                                &qn,
+                                nodes,
+                                edges,
+                            ),
+                            _ => {}
+                        }
                     }
                 }
-            } else if facts.classes.contains(&child_key) && child.kind() == "decorated_definition" {
-                let decorators = decorated_metadata(child, ctx.source);
-                if let Some(def) = child.child_by_field_name("definition")
-                    && def.kind() == "class_definition"
-                {
-                    visit_class_with_decorators(def, ctx, facts, &decorators, nodes, edges);
+                "expression_statement" | "assignment" | "annotated_assignment" => {
+                    emit_class_fields(child, ctx, &owner_path, nodes, edges);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Emit class-body assignment targets as `field::Class.attr` nodes so
+/// answer-key `CALLS` edges whose source is a class attribute have a real
+/// endpoint.
+fn emit_class_fields(
+    node: TsNode<'_>,
+    ctx: &ParseContext<'_>,
+    owner_path: &str,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) {
+    let assignment = if node.kind() == "expression_statement" {
+        node.named_child(0)
+    } else {
+        Some(node)
+    };
+    let Some(assignment) = assignment else {
+        return;
+    };
+    if !matches!(
+        assignment.kind(),
+        "assignment" | "augmented_assignment" | "annotated_assignment" | "assignment_expression"
+    ) {
+        return;
+    }
+    let Some(left) = assignment.child_by_field_name("left") else {
+        return;
+    };
+    let mut targets = Vec::new();
+    match left.kind() {
+        "identifier" => targets.push(left),
+        "pattern_list" | "tuple" => {
+            let mut cursor = left.walk();
+            for child in left.named_children(&mut cursor) {
+                if child.kind() == "identifier" {
+                    targets.push(child);
                 }
             }
         }
+        _ => return,
+    }
+    for target in targets {
+        let name = node_text(target, ctx.source).to_owned();
+        let qn = format!("{}::field::{}.{}", ctx.rel_path, owner_path, name);
+        if nodes.iter().any(|node| node.qualified_name == qn) {
+            continue;
+        }
+        nodes.push(Node {
+            id: NodeId::UNSET,
+            kind: NodeKind::Variable,
+            name,
+            qualified_name: qn.clone(),
+            file_path: ctx.rel_path.to_owned(),
+            line_start: start_line(target),
+            line_end: end_line(target),
+            language: "python".to_owned(),
+            parent_name: Some(ctx.rel_path.to_owned()),
+            params: None,
+            return_type: None,
+            modifiers: None,
+            is_test: false,
+            file_hash: ctx.file_hash.to_owned(),
+            extra_json: serde_json::json!({ "kind": "field" }),
+            repo_provenance: None,
+        });
+        edges.push(contains_edge(
+            &format!("{}::class::{}", ctx.rel_path, owner_path),
+            &qn,
+            ctx.rel_path,
+            start_line(target),
+        ));
     }
 }
 
 fn visit_decorated(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
-    facts: &PythonSyntaxFacts,
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
 ) {
@@ -356,10 +630,44 @@ fn visit_decorated(
                 edges,
             ),
             "class_definition" => {
-                visit_class_with_decorators(def, ctx, facts, &decorators, nodes, edges)
+                visit_class_with_decorators(def, ctx, &decorators, ctx.rel_path, nodes, edges)
             }
             _ => {}
         }
+    }
+}
+
+/// Decorator use is a call in SCIP output (`@cached_property` calls
+/// `django.utils.functional.cached_property`). Emit a text-tier call edge that
+/// the engine's import pass can retarget.
+fn emit_decorator_calls(
+    owner_qn: &str,
+    decorators: &[serde_json::Value],
+    ctx: &ParseContext<'_>,
+    edges: &mut Vec<Edge>,
+) {
+    for decorator in decorators {
+        let Some(name) = decorator.get("name").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        let raw = decorator
+            .get("text")
+            .and_then(|value| value.as_str())
+            .unwrap_or(name);
+        let call_text = raw.split('(').next().unwrap_or(raw).trim();
+        if call_text.is_empty() {
+            continue;
+        }
+        let receiver = call_text.rsplit_once('.').map(|(receiver, _)| receiver);
+        edges.push(call_edge(
+            owner_qn,
+            name,
+            ctx.rel_path,
+            0,
+            call_text,
+            receiver,
+            false,
+        ));
     }
 }
 
@@ -452,6 +760,41 @@ fn visit_import(
     }
 }
 
+/// Emit imports declared anywhere in the file, including function bodies and
+/// `try` blocks. Django and similar projects use local imports for lazy
+/// loading, so a top-level-only pass leaves most cross-module calls
+/// unresolvable.
+fn emit_all_imports(
+    root: TsNode<'_>,
+    ctx: &ParseContext<'_>,
+    facts: &PythonSyntaxFacts,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) {
+    fn walk(
+        node: TsNode<'_>,
+        ctx: &ParseContext<'_>,
+        facts: &PythonSyntaxFacts,
+        nodes: &mut Vec<Node>,
+        edges: &mut Vec<Edge>,
+    ) {
+        let key = node_key(node);
+        if facts.imports.contains(&key) {
+            match node.kind() {
+                "import_statement" => visit_import(node, ctx, nodes, edges),
+                "import_from_statement" => visit_import_from(node, ctx, nodes, edges),
+                _ => {}
+            }
+            return;
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            walk(child, ctx, facts, nodes, edges);
+        }
+    }
+    walk(root, ctx, facts, nodes, edges);
+}
+
 fn visit_import_from(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
@@ -502,175 +845,6 @@ fn visit_import_from(
     );
 }
 
-fn emit_import(
-    ctx: &ParseContext<'_>,
-    module_name: &str,
-    bindings: Vec<serde_json::Value>,
-    relative_level: Option<usize>,
-    anchor: TsNode<'_>,
-    nodes: &mut Vec<Node>,
-    edges: &mut Vec<Edge>,
-) {
-    let qn = format!("{}::import::{}", ctx.rel_path, module_name);
-    nodes.push(Node {
-        id: NodeId::UNSET,
-        kind: NodeKind::Import,
-        name: module_name.to_owned(),
-        qualified_name: qn.clone(),
-        file_path: ctx.rel_path.to_owned(),
-        line_start: start_line(anchor),
-        line_end: end_line(anchor),
-        language: "python".to_owned(),
-        parent_name: Some(ctx.rel_path.to_owned()),
-        params: None,
-        return_type: None,
-        modifiers: None,
-        is_test: false,
-        file_hash: ctx.file_hash.to_owned(),
-        extra_json: serde_json::json!({
-            "source": module_name,
-            "bindings": bindings,
-            "relative_level": relative_level.unwrap_or(0),
-        }),
-        repo_provenance: None,
-    });
-    edges.push(Edge {
-        id: 0,
-        kind: EdgeKind::Imports,
-        source_qn: ctx.rel_path.to_owned(),
-        target_qn: qn,
-        file_path: ctx.rel_path.to_owned(),
-        line: Some(start_line(anchor)),
-        confidence: 1.0,
-        confidence_tier: Some("definite".to_owned()),
-        extra_json: serde_json::Value::Null,
-        repo_provenance: None,
-    });
-}
-
-// ---------------------------------------------------------------------------
-// Same-file call resolution (Python)
-// ---------------------------------------------------------------------------
-
-fn import_binding_json(local: &str, imported: &str, kind: &str) -> serde_json::Value {
-    serde_json::json!({
-        "local": local,
-        "imported": imported,
-        "kind": kind,
-    })
-}
-
-fn last_python_segment(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or(path)
-}
-
-fn import_from_relative_level(statement: &str) -> usize {
-    let trimmed = statement.trim();
-    let Some(rest) = trimmed.strip_prefix("from") else {
-        return 0;
-    };
-    rest.trim_start()
-        .chars()
-        .take_while(|ch| *ch == '.')
-        .count()
-}
-
-fn resolve_python_calls(
-    root: TsNode<'_>,
-    source: &[u8],
-    rel_path: &str,
-    facts: &PythonSyntaxFacts,
-    nodes: &[Node],
-) -> Vec<Edge> {
-    let callables = callable_qn_map(nodes, true);
-    let mut edges = Vec::new();
-    let mut scope: Vec<String> = Vec::new();
-    walk_python_calls(
-        root, source, rel_path, facts, &callables, &mut scope, &mut edges,
-    );
-    edges
-}
-
-fn walk_python_calls<'a>(
-    node: TsNode<'a>,
-    source: &[u8],
-    rel_path: &str,
-    facts: &PythonSyntaxFacts,
-    callables: &HashMap<String, String>,
-    scope: &mut Vec<String>,
-    edges: &mut Vec<Edge>,
-) {
-    let key = node_key(node);
-    if node.kind() == "function_definition"
-        && (facts.functions.contains(&key) || facts.methods.contains(&key))
-    {
-        let pushed = if let Some(name_node) = node.child_by_field_name("name") {
-            let name = node_text(name_node, source);
-            if let Some(qn) = callables.get(name) {
-                scope.push(qn.clone());
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            walk_python_calls(child, source, rel_path, facts, callables, scope, edges);
-        }
-        if pushed {
-            scope.pop();
-        }
-        return;
-    }
-    if facts.calls.contains(&key)
-        && let Some(caller_qn) = scope.last().cloned()
-    {
-        let called = node
-            .child_by_field_name("function")
-            .and_then(|f| call_target(f, source, "attribute", "attribute", "object"));
-        if let Some((text, name, receiver)) = called
-            && !is_self_call(&caller_qn, &name, receiver.as_deref())
-        {
-            if let Some(callee_qn) = callables.get(&name)
-                && *callee_qn != caller_qn
-            {
-                edges.push(call_edge(
-                    &caller_qn,
-                    callee_qn,
-                    rel_path,
-                    start_line(node),
-                    &text,
-                    receiver.as_deref(),
-                    true,
-                ));
-            } else if !text.is_empty() {
-                edges.push(call_edge(
-                    &caller_qn,
-                    &text,
-                    rel_path,
-                    start_line(node),
-                    &text,
-                    receiver.as_deref(),
-                    false,
-                ));
-            }
-        }
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk_python_calls(child, source, rel_path, facts, callables, scope, edges);
-    }
-}
-
-fn is_self_call(caller_qn: &str, callee_name: &str, receiver: Option<&str>) -> bool {
-    if receiver.is_some() {
-        return false;
-    }
-    caller_simple_name(caller_qn) == callee_name
-}
-
 fn is_method_definition(node: TsNode<'_>) -> bool {
     let Some(parent) = node.parent() else {
         return false;
@@ -684,7 +858,7 @@ fn is_method_definition(node: TsNode<'_>) -> bool {
     owner.kind() == "class_definition"
 }
 
-fn node_key(node: TsNode<'_>) -> PythonNodeKey {
+pub(crate) fn node_key(node: TsNode<'_>) -> PythonNodeKey {
     PythonNodeKey {
         start_byte: node.start_byte(),
         end_byte: node.end_byte(),
@@ -710,6 +884,227 @@ mod tests {
             old_tree: None,
         });
         pf
+    }
+
+    #[test]
+    fn local_constructor_assignments_type_the_receiver() {
+        let pf = parse(
+            "class Session:\n    def request(self):\n        pass\n\ndef run():\n    session = Session()\n    session.request()\n",
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/example.py::fn::run"
+                    && edge.target_qn == "src/example.py::method::Session.request"
+            }),
+            "constructor-assigned receiver must resolve: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn super_calls_resolve_same_file_base_methods() {
+        let pf = parse(
+            "class Base:\n    def __init__(self):\n        pass\n\nclass Child(Base):\n    def __init__(self):\n        super().__init__()\n",
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/example.py::method::Child.__init__"
+                    && edge.target_qn == "src/example.py::method::Base.__init__"
+            }),
+            "super() must resolve the same-file base method: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_methods_resolve_with_the_test_tier_prefix() {
+        let pf = parse(
+            "class T:\n    def test_a(self):\n        self.test_b()\n\n    def test_b(self):\n        pass\n",
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/example.py::test::T.test_a"
+                    && edge.target_qn == "src/example.py::test::T.test_b"
+            }),
+            "test methods must resolve through the test tier: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn bare_call_prefers_module_function_over_same_named_method() {
+        let pf = parse(
+            "def construct_change_message(value):\n    return value\n\nclass M:\n    def construct_change_message(self):\n        return construct_change_message(self)\n",
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/example.py::method::M.construct_change_message"
+                    && edge.target_qn == "src/example.py::fn::construct_change_message"
+            }),
+            "module function must win over the same-named method: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn local_class_inside_method_keeps_owner_chain() {
+        let pf = parse(
+            "class Outer:\n    def build(self):\n        class Local:\n            def run(self):\n                pass\n        return Local()\n",
+        );
+        assert!(
+            pf.nodes
+                .iter()
+                .any(|node| { node.qualified_name == "src/example.py::class::Outer.build.Local" }),
+            "local class must keep the method in its owner chain: {:?}",
+            pf.nodes
+                .iter()
+                .map(|node| &node.qualified_name)
+                .collect::<Vec<_>>()
+        );
+        assert!(pf.nodes.iter().any(|node| {
+            node.qualified_name == "src/example.py::method::Outer.build.Local.run"
+        }));
+    }
+
+    #[test]
+    fn class_body_container_initializers_attribute_calls_to_the_file() {
+        let pf = parse("class M:\n    ops = [Thing()]\n\nclass Thing:\n    pass\n");
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/example.py"
+                    && edge.target_qn == "Thing"
+            }),
+            "container initializer calls belong to the file: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn class_decorator_calls_are_attributed_to_the_file() {
+        let pf = parse("@decorate\nclass C:\n    pass\n\ndef decorate(cls):\n    return cls\n");
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/example.py"
+                    && edge.target_qn == "decorate"
+            }),
+            "class decorators belong to the file: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn class_body_assignment_calls_are_attributed_to_the_field() {
+        let pf = parse("class C:\n    action = helper()\n\ndef helper():\n    pass\n");
+        assert!(
+            pf.nodes.iter().any(|node| {
+                node.kind == NodeKind::Variable
+                    && node.qualified_name == "src/example.py::field::C.action"
+            }),
+            "missing class field node: {:?}",
+            pf.nodes
+                .iter()
+                .map(|node| &node.qualified_name)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/example.py::field::C.action"
+                    && edge.target_qn == "src/example.py::fn::helper"
+            }),
+            "class-body call must be attributed to the field: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn nested_classes_and_functions_use_owner_chain_qns() {
+        let pf = parse(
+            "class Outer:\n    class Meta:\n        pass\n\n    def run(self):\n        def inner():\n            pass\n        return inner\n",
+        );
+        assert!(
+            pf.nodes
+                .iter()
+                .any(|n| n.qualified_name == "src/example.py::class::Outer.Meta"),
+            "nested class must keep the owner chain: {:?}",
+            pf.nodes
+                .iter()
+                .map(|n| &n.qualified_name)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            pf.nodes
+                .iter()
+                .any(|n| { n.qualified_name == "src/example.py::fn::Outer.inner" }),
+            "local function must be keyed by its class: {:?}",
+            pf.nodes
+                .iter()
+                .map(|n| &n.qualified_name)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn module_level_calls_are_attributed_to_the_file() {
+        let pf = parse("def helper():\n    pass\n\nhelper()\n");
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/example.py"
+                    && edge.target_qn == "src/example.py::fn::helper"
+            }),
+            "missing module-level call: {:?}",
+            pf.edges
+                .iter()
+                .filter(|e| e.kind == EdgeKind::Calls)
+                .map(|e| (&e.source_qn, &e.target_qn, &e.confidence_tier))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn class_body_calls_are_not_attributed_to_the_file() {
+        let pf = parse("def helper():\n    pass\n\nclass C:\n    value = helper()\n");
+        assert!(
+            !pf.edges
+                .iter()
+                .any(|edge| { edge.kind == EdgeKind::Calls && edge.source_qn == "src/example.py" }),
+            "class-body calls must not masquerade as module scope"
+        );
     }
 
     #[test]
@@ -749,6 +1144,63 @@ mod tests {
             pf.nodes
                 .iter()
                 .any(|n| n.kind == NodeKind::Method && n.name == "bar")
+        );
+    }
+
+    #[test]
+    fn extracts_imports_nested_in_try_and_module_variables() {
+        let pf = parse("try:\n    from .a import B\nexcept ImportError:\n    B = None\n\nX = 1\n");
+        assert!(
+            pf.nodes.iter().any(|n| {
+                n.kind == NodeKind::Import
+                    && n.extra_json["bindings"].as_array().is_some_and(|bindings| {
+                        bindings.iter().any(|binding| binding["local"] == "B")
+                    })
+            }),
+            "nested import must be captured: {:?}",
+            pf.nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Import)
+                .map(|n| (&n.name, &n.extra_json))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            pf.nodes
+                .iter()
+                .any(|n| n.kind == NodeKind::Variable && n.name == "X"),
+            "module variable must be captured"
+        );
+    }
+
+    #[test]
+    fn merges_repeated_module_imports() {
+        let pf = parse("from m import a\nfrom m import b\n");
+        let imports: Vec<&Node> = pf
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Import)
+            .collect();
+        assert_eq!(imports.len(), 1, "same module must merge into one node");
+        let bindings = imports[0].extra_json["bindings"].as_array().unwrap();
+        assert!(bindings.iter().any(|b| b["local"] == "a"), "{bindings:?}");
+        assert!(bindings.iter().any(|b| b["local"] == "b"), "{bindings:?}");
+    }
+
+    #[test]
+    fn self_call_resolves_to_owning_class_method() {
+        let pf = parse(
+            "class Foo:\n    def a(self):\n        self.b()\n\n    def b(self):\n        pass\n",
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls && edge.target_qn == "src/example.py::method::Foo.b"
+            }),
+            "self call must target the owning class: {:?}",
+            pf.edges
+                .iter()
+                .filter(|e| e.kind == EdgeKind::Calls)
+                .map(|e| &e.target_qn)
+                .collect::<Vec<_>>()
         );
     }
 

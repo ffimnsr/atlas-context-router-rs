@@ -19,6 +19,9 @@ use crate::traits::{LangParser, ParseContext};
 
 const CPP_QUERY: &str = include_str!("../../queries/cpp.scm");
 
+/// Bump when C++ extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 pub struct CppParser {
     language: tree_sitter::Language,
 }

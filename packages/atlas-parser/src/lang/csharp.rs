@@ -20,6 +20,9 @@ use crate::traits::{LangParser, ParseContext};
 
 const CSHARP_QUERY: &str = include_str!("../../queries/csharp.scm");
 
+/// Bump when C# extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 pub struct CSharpParser {
     language: tree_sitter::Language,
 }

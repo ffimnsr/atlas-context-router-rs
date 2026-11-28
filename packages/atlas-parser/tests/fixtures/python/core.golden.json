@@ -1,177 +1,95 @@
 {
-  "edges": [
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "kind": "imports",
-      "line": 1,
-      "source_qn": "fixtures/python/core.py",
-      "target_qn": "fixtures/python/core.py::import::os.path"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "kind": "imports",
-      "line": 2,
-      "source_qn": "fixtures/python/core.py",
-      "target_qn": "fixtures/python/core.py::import::.helpers"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "kind": "contains",
-      "line": 6,
-      "source_qn": "fixtures/python/core.py",
-      "target_qn": "fixtures/python/core.py::fn::helper"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "kind": "contains",
-      "line": 10,
-      "source_qn": "fixtures/python/core.py",
-      "target_qn": "fixtures/python/core.py::fn::caller"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "kind": "contains",
-      "line": 15,
-      "source_qn": "fixtures/python/core.py",
-      "target_qn": "fixtures/python/core.py::class::TestMath"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "kind": "contains",
-      "line": 16,
-      "source_qn": "fixtures/python/core.py::class::TestMath",
-      "target_qn": "fixtures/python/core.py::test::TestMath.test_add"
-    },
-    {
-      "confidence": 0.800000011920929,
-      "confidence_tier": "same_file",
-      "extra_json": {
-        "callee_name": "helper",
-        "callee_text": "helper",
-        "receiver_text": null
-      },
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "kind": "calls",
-      "line": 11,
-      "source_qn": "fixtures/python/core.py::fn::caller",
-      "target_qn": "fixtures/python/core.py::fn::helper"
-    },
-    {
-      "confidence": 0.800000011920929,
-      "confidence_tier": "same_file",
-      "extra_json": {
-        "callee_name": "caller",
-        "callee_text": "caller",
-        "receiver_text": null
-      },
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "kind": "calls",
-      "line": 17,
-      "source_qn": "fixtures/python/core.py::test::TestMath.test_add",
-      "target_qn": "fixtures/python/core.py::fn::caller"
-    }
-  ],
-  "hash": "fixture-hash",
+  "path": "fixtures/python/core.py",
   "language": "python",
+  "hash": "fixture-hash",
+  "size": 252,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/python/core.py",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "python",
-      "line_end": 18,
-      "line_start": 1,
-      "modifiers": null,
       "name": "core.py",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/python/core.py",
-      "return_type": null
-    },
-    {
-      "extra_json": {
-        "bindings": [
-          {
-            "imported": "os.path",
-            "kind": "module",
-            "local": "osp"
-          }
-        ],
-        "relative_level": 0,
-        "source": "os.path"
-      },
-      "file_hash": "fixture-hash",
       "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "is_test": false,
-      "kind": "import",
-      "language": "python",
-      "line_end": 1,
       "line_start": 1,
-      "modifiers": null,
-      "name": "os.path",
+      "line_end": 18,
+      "language": "python",
+      "parent_name": null,
       "params": null,
-      "parent_name": "fixtures/python/core.py",
-      "qualified_name": "fixtures/python/core.py::import::os.path",
-      "return_type": null
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
+      "id": 0,
+      "kind": "import",
+      "name": "os.path",
+      "qualified_name": "fixtures/python/core.py::import::os.path",
+      "file_path": "fixtures/python/core.py",
+      "line_start": 1,
+      "line_end": 1,
+      "language": "python",
+      "parent_name": "fixtures/python/core.py",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
       "extra_json": {
+        "source": "os.path",
         "bindings": [
           {
-            "imported": "helper",
-            "kind": "from",
-            "local": "imported_helper"
+            "local": "osp",
+            "imported": "os.path",
+            "kind": "module"
           }
         ],
-        "relative_level": 1,
-        "source": ".helpers"
-      },
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "is_test": false,
-      "kind": "import",
-      "language": "python",
-      "line_end": 2,
-      "line_start": 2,
-      "modifiers": null,
-      "name": ".helpers",
-      "params": null,
-      "parent_name": "fixtures/python/core.py",
-      "qualified_name": "fixtures/python/core.py::import::.helpers",
-      "return_type": null
+        "relative_level": 0
+      }
     },
     {
+      "id": 0,
+      "kind": "import",
+      "name": ".helpers",
+      "qualified_name": "fixtures/python/core.py::import::.helpers",
+      "file_path": "fixtures/python/core.py",
+      "line_start": 2,
+      "line_end": 2,
+      "language": "python",
+      "parent_name": "fixtures/python/core.py",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": {
+        "source": ".helpers",
+        "bindings": [
+          {
+            "local": "imported_helper",
+            "imported": "helper",
+            "kind": "from"
+          }
+        ],
+        "relative_level": 1
+      }
+    },
+    {
+      "id": 0,
+      "kind": "function",
+      "name": "helper",
+      "qualified_name": "fixtures/python/core.py::fn::helper",
+      "file_path": "fixtures/python/core.py",
+      "line_start": 6,
+      "line_end": 7,
+      "language": "python",
+      "parent_name": "fixtures/python/core.py",
+      "params": "(value: int)",
+      "return_type": "int",
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
       "extra_json": {
         "decorators": [
           {
@@ -179,40 +97,40 @@
             "text": "cached"
           }
         ]
-      },
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "is_test": false,
-      "kind": "function",
-      "language": "python",
-      "line_end": 7,
-      "line_start": 6,
-      "modifiers": null,
-      "name": "helper",
-      "params": "(value: int)",
-      "parent_name": "fixtures/python/core.py",
-      "qualified_name": "fixtures/python/core.py::fn::helper",
-      "return_type": "int"
+      }
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/python/core.py",
       "id": 0,
-      "is_test": false,
       "kind": "function",
-      "language": "python",
-      "line_end": 11,
-      "line_start": 10,
-      "modifiers": null,
       "name": "caller",
-      "params": "()",
-      "parent_name": "fixtures/python/core.py",
       "qualified_name": "fixtures/python/core.py::fn::caller",
-      "return_type": "int"
+      "file_path": "fixtures/python/core.py",
+      "line_start": 10,
+      "line_end": 11,
+      "language": "python",
+      "parent_name": "fixtures/python/core.py",
+      "params": "()",
+      "return_type": "int",
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
+      "id": 0,
+      "kind": "class",
+      "name": "TestMath",
+      "qualified_name": "fixtures/python/core.py::class::TestMath",
+      "file_path": "fixtures/python/core.py",
+      "line_start": 15,
+      "line_end": 17,
+      "language": "python",
+      "parent_name": "fixtures/python/core.py",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": true,
+      "file_hash": "fixture-hash",
       "extra_json": {
         "decorators": [
           {
@@ -220,40 +138,152 @@
             "text": "dataclass"
           }
         ]
-      },
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/python/core.py",
-      "id": 0,
-      "is_test": true,
-      "kind": "class",
-      "language": "python",
-      "line_end": 17,
-      "line_start": 15,
-      "modifiers": null,
-      "name": "TestMath",
-      "params": null,
-      "parent_name": "fixtures/python/core.py",
-      "qualified_name": "fixtures/python/core.py::class::TestMath",
-      "return_type": null
+      }
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/python/core.py",
       "id": 0,
-      "is_test": true,
       "kind": "test",
-      "language": "python",
-      "line_end": 17,
-      "line_start": 16,
-      "modifiers": null,
       "name": "test_add",
-      "params": "(self)",
-      "parent_name": "fixtures/python/core.py::class::TestMath",
       "qualified_name": "fixtures/python/core.py::test::TestMath.test_add",
-      "return_type": null
+      "file_path": "fixtures/python/core.py",
+      "line_start": 16,
+      "line_end": 17,
+      "language": "python",
+      "parent_name": "fixtures/python/core.py::class::TestMath",
+      "params": "(self)",
+      "return_type": null,
+      "modifiers": null,
+      "is_test": true,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/python/core.py",
-  "size": 252
+  "edges": [
+    {
+      "id": 0,
+      "kind": "imports",
+      "source_qn": "fixtures/python/core.py",
+      "target_qn": "fixtures/python/core.py::import::os.path",
+      "file_path": "fixtures/python/core.py",
+      "line": 1,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "imports",
+      "source_qn": "fixtures/python/core.py",
+      "target_qn": "fixtures/python/core.py::import::.helpers",
+      "file_path": "fixtures/python/core.py",
+      "line": 2,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/python/core.py",
+      "target_qn": "fixtures/python/core.py::fn::helper",
+      "file_path": "fixtures/python/core.py",
+      "line": 6,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/python/core.py::fn::helper",
+      "target_qn": "cached",
+      "file_path": "fixtures/python/core.py",
+      "line": 0,
+      "confidence": 0.30000001192092896,
+      "confidence_tier": "text",
+      "extra_json": {
+        "callee_text": "cached",
+        "callee_name": "cached",
+        "receiver_text": null
+      }
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/python/core.py",
+      "target_qn": "fixtures/python/core.py::fn::caller",
+      "file_path": "fixtures/python/core.py",
+      "line": 10,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/python/core.py",
+      "target_qn": "fixtures/python/core.py::class::TestMath",
+      "file_path": "fixtures/python/core.py",
+      "line": 15,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/python/core.py",
+      "target_qn": "dataclass",
+      "file_path": "fixtures/python/core.py",
+      "line": 0,
+      "confidence": 0.30000001192092896,
+      "confidence_tier": "text",
+      "extra_json": {
+        "callee_text": "dataclass",
+        "callee_name": "dataclass",
+        "receiver_text": null
+      }
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/python/core.py::class::TestMath",
+      "target_qn": "fixtures/python/core.py::test::TestMath.test_add",
+      "file_path": "fixtures/python/core.py",
+      "line": 16,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/python/core.py::fn::caller",
+      "target_qn": "fixtures/python/core.py::fn::helper",
+      "file_path": "fixtures/python/core.py",
+      "line": 11,
+      "confidence": 0.800000011920929,
+      "confidence_tier": "same_file",
+      "extra_json": {
+        "callee_text": "helper",
+        "callee_name": "helper",
+        "receiver_text": null
+      }
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/python/core.py::test::TestMath.test_add",
+      "target_qn": "fixtures/python/core.py::fn::caller",
+      "file_path": "fixtures/python/core.py",
+      "line": 17,
+      "confidence": 0.800000011920929,
+      "confidence_tier": "same_file",
+      "extra_json": {
+        "callee_text": "caller",
+        "callee_name": "caller",
+        "receiver_text": null
+      }
+    }
+  ]
 }

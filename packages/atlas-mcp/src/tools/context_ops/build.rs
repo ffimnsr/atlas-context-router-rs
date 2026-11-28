@@ -317,6 +317,8 @@ fn execute_graph_operation(
                 call_target_reconcile_failures: summary.call_target_reconcile_failures,
                 mention_resolved: summary.mention_resolved,
                 mention_ambiguous: summary.mention_ambiguous,
+                imports: summary.imports,
+                heritage: summary.heritage,
                 files_scanned: summary.files_scanned,
                 files_represented: summary.files_represented,
                 unclassified_top_extensions: summary.unclassified_top_extensions,

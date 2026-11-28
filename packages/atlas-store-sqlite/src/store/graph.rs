@@ -510,6 +510,34 @@ impl Store {
         Ok(rows)
     }
 
+    /// Type declarations with the given simple `name` and `language`.
+    ///
+    /// Constructor calls resolve to the class/struct node in answer-key
+    /// `CALLS` edges, so call resolution merges these with callables when the
+    /// language models construction with a plain call.
+    pub fn type_nodes_by_name(&self, language: &str, name: &str) -> Result<Vec<Node>> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
+                        language, parent_name, params, return_type, modifiers,
+                        is_test, file_hash, extra_json
+                 FROM nodes
+                 WHERE language = ?1
+                   AND name = ?2
+                   AND kind IN ('class', 'struct', 'interface', 'trait', 'enum')
+                 ORDER BY file_path, line_start",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([language, name], row_to_node)
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(rows)
+    }
+
     pub fn file_hashes_for_repo(
         &self,
         source_repo_id: &str,

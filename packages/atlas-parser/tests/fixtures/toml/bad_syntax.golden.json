@@ -1,26 +1,26 @@
 {
-  "edges": [],
-  "hash": "fixture-hash",
+  "path": "fixtures/toml/bad_syntax.toml",
   "language": "toml",
+  "hash": "fixture-hash",
+  "size": 24,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/toml/bad_syntax.toml",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "toml",
-      "line_end": 3,
-      "line_start": 1,
-      "modifiers": null,
       "name": "bad_syntax.toml",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/toml/bad_syntax.toml",
-      "return_type": null
+      "file_path": "fixtures/toml/bad_syntax.toml",
+      "line_start": 1,
+      "line_end": 3,
+      "language": "toml",
+      "parent_name": null,
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/toml/bad_syntax.toml",
-  "size": 24
+  "edges": []
 }

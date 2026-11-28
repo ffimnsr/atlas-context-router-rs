@@ -67,6 +67,23 @@ def parse_truth_endpoint(endpoint: str) -> dict[str, Any] | None:
             "dotted": dotted, "name": name}
 
 
+_REPEAT_SUFFIX = re.compile(r"#\d+(?=\.|$)")
+
+
+def normalize_tail(path: str, tail: str) -> str:
+    """Mirror the official scorer's endpoint normalization.
+
+    Repeated-definition suffixes are dropped; a Java constructor written as
+    ``C.C`` becomes ``C.<init>`` so it matches SCIP's naming.
+    """
+    tail = _REPEAT_SUFFIX.sub("", tail)
+    if path.endswith(".java"):
+        parts = tail.split(".")
+        if len(parts) >= 2 and parts[-1] == parts[-2]:
+            tail = ".".join(parts[:-1] + ["<init>"])
+    return tail
+
+
 def is_test_path(path: str) -> bool:
     return bool(TEST_PATH_RE.search(path))
 
@@ -108,7 +125,8 @@ def truth_group(rel: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 def atlas_edges(snapshot: atlas_db.GraphSnapshot,
-                exclude_tests: bool) -> dict[str, Any]:
+                exclude_tests: bool,
+                keyed_files: set[str] | None = None) -> dict[str, Any]:
     """Grouped normalized atlas edges: group -> {(src_path, src_name, ...)}.
 
     Symbol endpoints are matched by (path, name); file endpoints carry
@@ -137,6 +155,11 @@ def atlas_edges(snapshot: atlas_db.GraphSnapshot,
         if exclude_tests and (
                 _node_is_test(src) or _node_is_test(dst)):
             continue
+        # The official scorer only counts predictions whose source file is in
+        # the answer key. Without this, indexing extra files (tests, generated
+        # trees) manufactures false positives the key never asked about.
+        if keyed_files is not None and src["file_path"] not in keyed_files:
+            continue
         if kind == "calls":
             group = "calls"
         elif kind in HERITAGE_ATLAS:
@@ -161,7 +184,10 @@ def atlas_edges(snapshot: atlas_db.GraphSnapshot,
 def _endpoint_key(node: dict[str, Any]) -> tuple[str, str | None]:
     if node["kind"] == "file":
         return (node["file_path"], None)
-    return (node["file_path"], node["name"])
+    tail = node["qualified_name"].partition("::")[2].partition("::")[2]
+    if not tail:
+        tail = node["name"]
+    return (node["file_path"], normalize_tail(node["file_path"], tail))
 
 
 def _node_is_test(node: dict[str, Any]) -> bool:
@@ -217,7 +243,8 @@ def score(truth: dict[str, Any], atlas: dict[str, Any],
     all_pred: set[tuple[str, str | None, str, str | None]] = set()
     all_truth: set[tuple[str, str | None, str, str | None]] = set()
     for group, truth_set in truth_groups.items():
-        pred = atlas["groups"][group]
+        pred = {key for key in atlas["groups"][group]
+                if not _key_shadowed(key, shadowed)}
         per_group[group] = metrics.prf(pred, truth_set)
         all_pred |= pred
         all_truth |= truth_set
@@ -238,11 +265,26 @@ def _truth_key(src: dict[str, Any], dst: dict[str, Any]):
         return None
     if dst["type"] == "symbol" and dst["kind"] not in TRUTH_KIND_TO_ATLAS:
         return None
-    return (src["path"], src.get("name"), dst["path"], dst.get("name"))
+    src_name = (normalize_tail(src["path"], src["dotted"])
+                if src["type"] == "symbol" else None)
+    dst_name = (normalize_tail(dst["path"], dst["dotted"])
+                if dst["type"] == "symbol" else None)
+    return (src["path"], src_name, dst["path"], dst_name)
 
 
 def _shadowed(endpoint: dict[str, Any], shadowed: set[str]) -> bool:
     return endpoint["type"] == "symbol" and endpoint["name"] in shadowed
+
+
+def _key_shadowed(key: tuple[str, str | None, str, str | None],
+                  shadowed: set[str]) -> bool:
+    """Drop predictions that touch a shadowed name, matching truth filtering."""
+    if not shadowed:
+        return False
+    for name in (key[1], key[3]):
+        if name and name.rsplit(".", 1)[-1] in shadowed:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -316,7 +358,7 @@ def run(ctx: dict[str, Any]) -> dict[str, Any]:
         return {"suite": "codegraph", "exported_edges": export_edges(snapshot, out),
                 "path": out}
 
-    atlas = atlas_edges(snapshot, exclude_tests)
+    atlas = atlas_edges(snapshot, exclude_tests, set(truth["files"]))
     print(f"[codegraph] scoring {sum(len(g) for g in atlas['groups'].values())} "
           "atlas edges", flush=True)
     result = score(truth, atlas, exclude_tests)

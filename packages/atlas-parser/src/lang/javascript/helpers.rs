@@ -78,8 +78,19 @@ pub(super) fn parse_js_import_bindings(statement: &str) -> Vec<serde_json::Value
         .unwrap_or(rest);
     let mut bindings = Vec::new();
     let mut remaining = clause.trim();
+    // `import type { A } from` / `import typeof { A } from`: drop the modifier
+    // before parsing the clause, otherwise the braces are missed.
+    for modifier in ["type ", "typeof "] {
+        if let Some(stripped) = remaining.strip_prefix(modifier) {
+            remaining = stripped.trim();
+            break;
+        }
+    }
 
-    if let Some((default_part, tail)) = remaining.split_once(',') {
+    if !remaining.starts_with('{')
+        && !remaining.starts_with('*')
+        && let Some((default_part, tail)) = remaining.split_once(',')
+    {
         let default_local = default_part.trim();
         if !default_local.is_empty() {
             bindings.push(import_binding_json(
@@ -106,6 +117,8 @@ pub(super) fn parse_js_import_bindings(statement: &str) -> Vec<serde_json::Value
             if entry.is_empty() {
                 continue;
             }
+            // Inline type specifiers: `import { type A, b } from`.
+            let entry = entry.strip_prefix("type ").unwrap_or(entry).trim();
             let (imported, local) = entry
                 .split_once(" as ")
                 .map(|(imported, local)| (imported.trim(), local.trim()))
@@ -119,6 +132,65 @@ pub(super) fn parse_js_import_bindings(statement: &str) -> Vec<serde_json::Value
         bindings.push(import_binding_json(remaining, Some("default"), "default"));
     }
 
+    bindings
+}
+
+pub(super) fn merge_bindings(extra: &mut serde_json::Value, additions: Vec<serde_json::Value>) {
+    if additions.is_empty() {
+        return;
+    }
+    let Some(object) = extra.as_object_mut() else {
+        return;
+    };
+    let bindings = object
+        .entry("bindings")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let Some(existing) = bindings.as_array_mut() else {
+        return;
+    };
+    for addition in additions {
+        let local = addition.get("local").cloned();
+        let kind = addition.get("kind").cloned();
+        let duplicate = existing.iter().any(|entry| {
+            entry.get("local") == local.as_ref() && entry.get("kind") == kind.as_ref()
+        });
+        if !duplicate {
+            existing.push(addition);
+        }
+    }
+}
+
+pub(super) fn parse_js_export_bindings(statement: &str) -> Vec<serde_json::Value> {
+    let trimmed = statement.trim().trim_end_matches(';').trim();
+    let Some(rest) = trimmed.strip_prefix("export") else {
+        return Vec::new();
+    };
+    let rest = rest.trim();
+    let mut bindings = Vec::new();
+    if rest.starts_with("*") {
+        let local = rest.strip_prefix("* as ").map(str::trim).unwrap_or("*");
+        bindings.push(import_binding_json(local, None, "wildcard"));
+        return bindings;
+    }
+    let Some(open) = rest.find('{') else {
+        return bindings;
+    };
+    let Some(close) = rest[open..].find('}') else {
+        return bindings;
+    };
+    let inner = &rest[open + 1..open + close];
+    for part in inner.split(',') {
+        let entry = part.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let entry = entry.strip_prefix("type ").unwrap_or(entry).trim();
+        let (imported, local) = entry
+            .split_once(" as ")
+            .map(|(imported, local)| (imported.trim(), local.trim()))
+            .unwrap_or((entry, entry));
+        bindings.push(import_binding_json(local, Some(imported), "named"));
+    }
     bindings
 }
 

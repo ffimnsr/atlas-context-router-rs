@@ -1,6 +1,5 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use atlas_engine::{PostprocessOptions, postprocess_graph};
-use atlas_repo::find_repo_root;
 use camino::Utf8Path;
 
 use crate::cli::{Cli, Command};
@@ -9,7 +8,7 @@ use super::{db_path, print_json, resolve_repo};
 
 pub fn run_postprocess(cli: &Cli) -> Result<()> {
     let repo = resolve_repo(cli)?;
-    let repo_root = find_repo_root(Utf8Path::new(&repo)).context("cannot find git repo root")?;
+    let repo_root = Utf8Path::new(&repo).to_owned();
     let db_path = db_path(cli, &repo);
     let (changed_only, stage, dry_run) = match &cli.command {
         Command::Postprocess {

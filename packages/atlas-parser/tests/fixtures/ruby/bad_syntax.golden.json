@@ -1,83 +1,83 @@
 {
-  "edges": [
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/ruby/bad_syntax.rb",
-      "id": 0,
-      "kind": "contains",
-      "line": 2,
-      "source_qn": "fixtures/ruby/bad_syntax.rb",
-      "target_qn": "fixtures/ruby/bad_syntax.rb::class::Broken"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/ruby/bad_syntax.rb",
-      "id": 0,
-      "kind": "contains",
-      "line": 3,
-      "source_qn": "fixtures/ruby/bad_syntax.rb::class::Broken",
-      "target_qn": "fixtures/ruby/bad_syntax.rb::method::Broken.run"
-    }
-  ],
-  "hash": "fixture-hash",
+  "path": "fixtures/ruby/bad_syntax.rb",
   "language": "ruby",
+  "hash": "fixture-hash",
+  "size": 65,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/ruby/bad_syntax.rb",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "ruby",
-      "line_end": 7,
-      "line_start": 1,
-      "modifiers": null,
       "name": "bad_syntax.rb",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/ruby/bad_syntax.rb",
-      "return_type": null
-    },
-    {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
       "file_path": "fixtures/ruby/bad_syntax.rb",
-      "id": 0,
-      "is_test": false,
-      "kind": "class",
+      "line_start": 1,
+      "line_end": 7,
       "language": "ruby",
-      "line_end": 6,
-      "line_start": 2,
-      "modifiers": null,
-      "name": "Broken",
+      "parent_name": null,
       "params": null,
-      "parent_name": "fixtures/ruby/bad_syntax.rb",
-      "qualified_name": "fixtures/ruby/bad_syntax.rb::class::Broken",
-      "return_type": null
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/ruby/bad_syntax.rb",
       "id": 0,
-      "is_test": false,
-      "kind": "method",
+      "kind": "class",
+      "name": "Broken",
+      "qualified_name": "fixtures/ruby/bad_syntax.rb::class::Broken",
+      "file_path": "fixtures/ruby/bad_syntax.rb",
+      "line_start": 2,
+      "line_end": 6,
       "language": "ruby",
-      "line_end": 5,
-      "line_start": 3,
+      "parent_name": "fixtures/ruby/bad_syntax.rb",
+      "params": null,
+      "return_type": null,
       "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "method",
       "name": "run",
-      "params": "(\n      helper",
-      "parent_name": "fixtures/ruby/bad_syntax.rb::class::Broken",
       "qualified_name": "fixtures/ruby/bad_syntax.rb::method::Broken.run",
-      "return_type": null
+      "file_path": "fixtures/ruby/bad_syntax.rb",
+      "line_start": 3,
+      "line_end": 5,
+      "language": "ruby",
+      "parent_name": "fixtures/ruby/bad_syntax.rb::class::Broken",
+      "params": "(\n      helper",
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/ruby/bad_syntax.rb",
-  "size": 65
+  "edges": [
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/ruby/bad_syntax.rb",
+      "target_qn": "fixtures/ruby/bad_syntax.rb::class::Broken",
+      "file_path": "fixtures/ruby/bad_syntax.rb",
+      "line": 2,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/ruby/bad_syntax.rb::class::Broken",
+      "target_qn": "fixtures/ruby/bad_syntax.rb::method::Broken.run",
+      "file_path": "fixtures/ruby/bad_syntax.rb",
+      "line": 3,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    }
+  ]
 }

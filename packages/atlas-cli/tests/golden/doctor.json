@@ -322,8 +322,8 @@
       "check": "parser_revisions",
       "status": "pass",
       "ok": true,
-      "message": "11 bundled language(s) at current extractor revisions",
-      "detail": "11 bundled language(s) at current extractor revisions",
+      "message": "18 bundled language(s) at current extractor revisions",
+      "detail": "18 bundled language(s) at current extractor revisions",
       "issue_code": null,
       "details": {
         "label": "parser_revisions",

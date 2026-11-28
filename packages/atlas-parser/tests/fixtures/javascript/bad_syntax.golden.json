@@ -1,26 +1,26 @@
 {
-  "edges": [],
-  "hash": "fixture-hash",
+  "path": "fixtures/javascript/bad_syntax.js",
   "language": "javascript",
+  "hash": "fixture-hash",
+  "size": 66,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/javascript/bad_syntax.js",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "javascript",
-      "line_end": 4,
-      "line_start": 1,
-      "modifiers": null,
       "name": "bad_syntax.js",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/javascript/bad_syntax.js",
-      "return_type": null
+      "file_path": "fixtures/javascript/bad_syntax.js",
+      "line_start": 1,
+      "line_end": 4,
+      "language": "javascript",
+      "parent_name": null,
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/javascript/bad_syntax.js",
-  "size": 66
+  "edges": []
 }

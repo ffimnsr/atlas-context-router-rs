@@ -17,6 +17,12 @@ pub(crate) struct CallMeta {
     pub(crate) callee_name: String,
     pub(crate) receiver_text: Option<String>,
     pub(crate) receiver_type: Option<String>,
+    /// `implicit`, `this`, `super`, `identifier`, `field`, `type`, `new`, or
+    /// `expression`; Java resolution uses it to pick a receiver strategy.
+    pub(crate) receiver_kind: Option<String>,
+    /// Dotted owner path of the declaring type (`Outer.Inner`), used when the
+    /// call has an implicit receiver.
+    pub(crate) enclosing_type: Option<String>,
 }
 
 /// Import binding captured from an `Import` node.
@@ -27,6 +33,10 @@ pub(crate) struct ImportBinding {
     pub(crate) imported: Option<String>,
     pub(crate) kind: String,
     pub(crate) relative_level: usize,
+    /// True when the declaration is an `export {..} from` re-export rather
+    /// than an import; re-exports resolve symbols but do not create direct
+    /// `IMPORTS_FROM` file edges.
+    pub(crate) reexport: bool,
 }
 
 pub(crate) fn call_meta(edge: &atlas_core::Edge) -> Option<CallMeta> {
@@ -42,10 +52,22 @@ pub(crate) fn call_meta(edge: &atlas_core::Edge) -> Option<CallMeta> {
         .and_then(|value| value.as_str())
         .map(str::to_owned)
         .filter(|value| !value.is_empty());
+    let receiver_kind = extra
+        .get("receiver_kind")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty());
+    let enclosing_type = extra
+        .get("enclosing_type")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty());
     Some(CallMeta {
         callee_name,
         receiver_text,
         receiver_type,
+        receiver_kind,
+        enclosing_type,
     })
 }
 
@@ -90,6 +112,7 @@ pub(crate) fn collect_import_bindings(nodes: &[Node]) -> Vec<ImportBinding> {
                 imported,
                 kind,
                 relative_level,
+                reexport: node.qualified_name.contains("::reexport::"),
             });
         }
     }
@@ -114,7 +137,13 @@ pub(crate) fn callable_candidates(
     if let Some(nodes) = candidate_cache.get(&key) {
         return Ok(nodes.clone());
     }
-    let nodes = store.callable_nodes_by_name(language, callee_name)?;
+    let mut nodes = store.callable_nodes_by_name(language, callee_name)?;
+    // Python/JS/TS construct with a plain call; the answer key points at the
+    // class node, so type declarations join the candidate set. Uniqueness
+    // checks later still refuse ambiguity.
+    if matches!(language, "python" | "javascript" | "typescript") {
+        nodes.extend(store.type_nodes_by_name(language, callee_name)?);
+    }
     candidate_cache.insert(key, nodes.clone());
     Ok(nodes
         .into_iter()
@@ -150,6 +179,16 @@ pub(crate) fn resolve_same_package_target(
         ctx.allowed_repo_ids,
     )
     .ok()?;
+    // A bare Python call cannot reach a method of an unrelated class; only
+    // module functions and type constructors are plausible targets.
+    if ctx.language == "python" && meta.receiver_text.is_none() {
+        candidates.retain(|node| node.kind != NodeKind::Method);
+    }
+    // An unknown Python receiver (`self._r`, `jar`) gives no evidence that a
+    // repo-unique method with the same name is the target; never guess.
+    if ctx.language == "python" && meta.receiver_text.is_some() && meta.receiver_type.is_none() {
+        return None;
+    }
     if let Some(receiver_hint) = meta
         .receiver_type
         .as_deref()
@@ -165,6 +204,9 @@ pub(crate) fn resolve_same_package_target(
         }
     }
     let current_owner = cached_owner_id(ctx.store, ctx.source_repo_id, ctx.path, owner_cache);
+    let current_dir = Utf8Path::new(ctx.path)
+        .parent()
+        .unwrap_or_else(|| Utf8Path::new(""));
 
     if let Some(current_owner) = current_owner {
         let same_owner_matches: Vec<Node> = candidates
@@ -177,23 +219,33 @@ pub(crate) fn resolve_same_package_target(
             })
             .cloned()
             .collect();
-        if let Some(node) = unique_node(same_owner_matches.clone()) {
+        if let Some(node) = unique_node(same_owner_matches) {
             return Some((node, "same_package", 0.65));
         }
 
-        let current_dir = Utf8Path::new(ctx.path)
-            .parent()
-            .unwrap_or_else(|| Utf8Path::new(""));
-        let same_dir_matches: Vec<Node> = same_owner_matches
+        // A registered dependency repo's unique target is the only remaining
+        // owner-scoped evidence before directory proximity.
+        let cross_owner: Vec<Node> = candidates
+            .iter()
+            .filter(|node| {
+                cached_owner_id(ctx.store, ctx.source_repo_id, &node.file_path, owner_cache)
+                    .as_deref()
+                    .is_some_and(|owner| owner != current_owner)
+            })
+            .cloned()
+            .collect();
+        if let Some(node) = unique_node(cross_owner) {
+            return Some((node, "same_package", 0.65));
+        }
+
+        let same_dir_matches: Vec<Node> = candidates
             .into_iter()
+            .filter(|node| node.file_path != ctx.path)
             .filter(|node| same_dir(current_dir, &node.file_path))
             .collect();
         return unique_node(same_dir_matches).map(|node| (node, "same_package", 0.65));
     }
 
-    let current_dir = Utf8Path::new(ctx.path)
-        .parent()
-        .unwrap_or_else(|| Utf8Path::new(""));
     let matches: Vec<Node> = candidates
         .into_iter()
         .filter(|node| node.file_path != ctx.path)

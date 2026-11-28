@@ -1,55 +1,55 @@
 {
-  "edges": [
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/bash/bad_syntax.sh",
-      "id": 0,
-      "kind": "contains",
-      "line": 4,
-      "source_qn": "fixtures/bash/bad_syntax.sh",
-      "target_qn": "fixtures/bash/bad_syntax.sh::fn::helper"
-    }
-  ],
-  "hash": "fixture-hash",
+  "path": "fixtures/bash/bad_syntax.sh",
   "language": "bash",
+  "hash": "fixture-hash",
+  "size": 43,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/bash/bad_syntax.sh",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "bash",
-      "line_end": 7,
-      "line_start": 1,
-      "modifiers": null,
       "name": "bad_syntax.sh",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/bash/bad_syntax.sh",
-      "return_type": null
+      "file_path": "fixtures/bash/bad_syntax.sh",
+      "line_start": 1,
+      "line_end": 7,
+      "language": "bash",
+      "parent_name": null,
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/bash/bad_syntax.sh",
       "id": 0,
-      "is_test": false,
       "kind": "function",
-      "language": "bash",
-      "line_end": 6,
-      "line_start": 4,
-      "modifiers": null,
       "name": "helper",
-      "params": null,
-      "parent_name": "fixtures/bash/bad_syntax.sh",
       "qualified_name": "fixtures/bash/bad_syntax.sh::fn::helper",
-      "return_type": null
+      "file_path": "fixtures/bash/bad_syntax.sh",
+      "line_start": 4,
+      "line_end": 6,
+      "language": "bash",
+      "parent_name": "fixtures/bash/bad_syntax.sh",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/bash/bad_syntax.sh",
-  "size": 43
+  "edges": [
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/bash/bad_syntax.sh",
+      "target_qn": "fixtures/bash/bad_syntax.sh::fn::helper",
+      "file_path": "fixtures/bash/bad_syntax.sh",
+      "line": 4,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    }
+  ]
 }

@@ -45,6 +45,11 @@ const EXTRACTED_TIERS: &[&str] = &[
     "same_file",
     "explicit_import",
     "imports",
+    "import_file",
+    "import_symbol",
+    "heritage_same_file",
+    "heritage_import",
+    "heritage_same_package",
     "markdown_link",
     "markdown_mention",
     "markdown_mention_path",
@@ -206,6 +211,11 @@ mod tests {
             "attribute",
             "mcp_env",
             "sql_table",
+            "import_file",
+            "import_symbol",
+            "heritage_same_file",
+            "heritage_import",
+            "heritage_same_package",
         ] {
             assert_eq!(
                 provenance_label(1.0, Some(tier)),

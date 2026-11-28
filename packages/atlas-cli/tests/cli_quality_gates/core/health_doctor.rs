@@ -225,7 +225,7 @@ fn status_and_doctor_report_missing_parser_fingerprint() {
 }
 
 #[test]
-fn doctor_warns_on_tracked_offloaded_language_without_parser() {
+fn doctor_reports_bundled_languages_as_supported() {
     let repo = setup_repo(&[
         ("src/app.php", "<?php\nclass App {}\n"),
         ("src/main.rs", "fn main() {}\n"),
@@ -238,10 +238,6 @@ fn doctor_warns_on_tracked_offloaded_language_without_parser() {
         .current_dir(repo.path())
         .output()
         .expect("run atlas doctor");
-    assert!(
-        !output.status.success(),
-        "doctor should fail when a tracked offloaded language has no parser"
-    );
 
     let doctor = read_json_data_output("doctor", output);
     let check = doctor["checks"]
@@ -249,19 +245,11 @@ fn doctor_warns_on_tracked_offloaded_language_without_parser() {
         .expect("doctor checks array")
         .iter()
         .find(|item| item["check"] == json!("offloaded_language_support"))
-        .expect("offloaded language check present");
+        .expect("language support check present");
 
-    assert_eq!(check["ok"], json!(false));
+    assert_eq!(check["ok"], json!(true));
     assert_eq!(
-        check["issue_code"],
-        json!("unregistered_offloaded_language")
-    );
-    assert!(
-        check["detail"]
-            .as_str()
-            .is_some_and(|text| text.contains(".php (1)")),
-        "unexpected detail: {}",
-        check["detail"]
+        check["message"],
+        json!("all tracked offloaded-language files have registered parsers")
     );
 }
-

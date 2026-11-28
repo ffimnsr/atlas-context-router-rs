@@ -6,7 +6,6 @@ use atlas_reasoning::{
     ComponentLabelRequest, DuplicateDetectionRequest, InsightsEngine, LargeFunctionMode,
     LargeFunctionRequest, RiskAssessmentTarget, SimilarFunctionRequest,
 };
-use atlas_repo::find_repo_root;
 use atlas_store_sqlite::Store;
 use camino::Utf8Path;
 
@@ -79,7 +78,7 @@ fn normalize_insights_files(repo: &str, files: &[String]) -> Result<Vec<String>>
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    let repo_root = find_repo_root(Utf8Path::new(repo)).context("cannot find git repo root")?;
+    let repo_root = Utf8Path::new(repo).to_owned();
     files
         .iter()
         .map(|path| {

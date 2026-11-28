@@ -174,19 +174,19 @@ mod tests {
     }
 
     #[test]
-    fn validate_file_parse_for_refactor_skips_offloaded_language_paths() {
-        for path in [
-            "src/fuzz.cpp",
-            "src/Main.java",
-            "src/App.cs",
-            "src/index.php",
-            "src/Fuzz.scala",
-            "src/fuzz.rb",
-            "src/fuzz.sh",
+    fn validate_file_parse_for_refactor_parses_bundled_language_paths() {
+        for (path, source) in [
+            ("src/fuzz.cpp", "int main() { return 0; }\n"),
+            ("src/Main.java", "class Main {}\n"),
+            ("src/App.cs", "class App {}\n"),
+            ("src/index.php", "<?php\nclass App {}\n"),
+            ("src/Fuzz.scala", "object Fuzz {}\n"),
+            ("src/fuzz.rb", "def fuzz; end\n"),
+            ("src/fuzz.sh", "fuzz() { :; }\n"),
         ] {
             assert!(
-                validate_file_parse_for_refactor(path, "fn main() {}").is_none(),
-                "offloaded language path `{path}` must be skipped by the default registry"
+                validate_file_parse_for_refactor(path, source).is_some(),
+                "bundled language path `{path}` must be parsed by the default registry"
             );
         }
     }

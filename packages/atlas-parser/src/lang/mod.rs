@@ -13,6 +13,8 @@ pub mod markdown;
 pub mod mcp_config;
 pub mod php;
 pub mod python;
+pub mod python_calls;
+pub mod python_imports;
 pub(crate) mod rationale;
 pub mod ruby;
 pub mod rust;

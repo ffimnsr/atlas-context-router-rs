@@ -1,96 +1,96 @@
 {
-  "edges": [
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/csharp/bad_syntax.cs",
-      "id": 0,
-      "kind": "contains",
-      "line": 1,
-      "source_qn": "fixtures/csharp/bad_syntax.cs",
-      "target_qn": "fixtures/csharp/bad_syntax.cs::import::csharp:1"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "using_directive",
-      "extra_json": null,
-      "file_path": "fixtures/csharp/bad_syntax.cs",
-      "id": 0,
-      "kind": "imports",
-      "line": 1,
-      "source_qn": "fixtures/csharp/bad_syntax.cs",
-      "target_qn": "fixtures/csharp/bad_syntax.cs::import::csharp:1"
-    },
-    {
-      "confidence": 1.0,
-      "confidence_tier": "definite",
-      "extra_json": null,
-      "file_path": "fixtures/csharp/bad_syntax.cs",
-      "id": 0,
-      "kind": "contains",
-      "line": 3,
-      "source_qn": "fixtures/csharp/bad_syntax.cs",
-      "target_qn": "fixtures/csharp/bad_syntax.cs::namespace::Demo.App"
-    }
-  ],
-  "hash": "fixture-hash",
+  "path": "fixtures/csharp/bad_syntax.cs",
   "language": "csharp",
+  "hash": "fixture-hash",
+  "size": 96,
   "nodes": [
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/csharp/bad_syntax.cs",
       "id": 0,
-      "is_test": false,
       "kind": "file",
-      "language": "csharp",
-      "line_end": 9,
-      "line_start": 1,
-      "modifiers": null,
       "name": "bad_syntax.cs",
-      "params": null,
-      "parent_name": null,
       "qualified_name": "fixtures/csharp/bad_syntax.cs",
-      "return_type": null
+      "file_path": "fixtures/csharp/bad_syntax.cs",
+      "line_start": 1,
+      "line_end": 9,
+      "language": "csharp",
+      "parent_name": null,
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     },
     {
+      "id": 0,
+      "kind": "import",
+      "name": "System.Text",
+      "qualified_name": "fixtures/csharp/bad_syntax.cs::import::csharp:1",
+      "file_path": "fixtures/csharp/bad_syntax.cs",
+      "line_start": 1,
+      "line_end": 1,
+      "language": "csharp",
+      "parent_name": "fixtures/csharp/bad_syntax.cs",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
       "extra_json": {
         "imported": "System.Text"
-      },
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/csharp/bad_syntax.cs",
-      "id": 0,
-      "is_test": false,
-      "kind": "import",
-      "language": "csharp",
-      "line_end": 1,
-      "line_start": 1,
-      "modifiers": null,
-      "name": "System.Text",
-      "params": null,
-      "parent_name": "fixtures/csharp/bad_syntax.cs",
-      "qualified_name": "fixtures/csharp/bad_syntax.cs::import::csharp:1",
-      "return_type": null
+      }
     },
     {
-      "extra_json": null,
-      "file_hash": "fixture-hash",
-      "file_path": "fixtures/csharp/bad_syntax.cs",
       "id": 0,
-      "is_test": false,
       "kind": "module",
-      "language": "csharp",
-      "line_end": 3,
-      "line_start": 3,
-      "modifiers": null,
       "name": "Demo.App",
-      "params": null,
-      "parent_name": "fixtures/csharp/bad_syntax.cs",
       "qualified_name": "fixtures/csharp/bad_syntax.cs::namespace::Demo.App",
-      "return_type": null
+      "file_path": "fixtures/csharp/bad_syntax.cs",
+      "line_start": 3,
+      "line_end": 3,
+      "language": "csharp",
+      "parent_name": "fixtures/csharp/bad_syntax.cs",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": null
     }
   ],
-  "path": "fixtures/csharp/bad_syntax.cs",
-  "size": 96
+  "edges": [
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/csharp/bad_syntax.cs",
+      "target_qn": "fixtures/csharp/bad_syntax.cs::import::csharp:1",
+      "file_path": "fixtures/csharp/bad_syntax.cs",
+      "line": 1,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "imports",
+      "source_qn": "fixtures/csharp/bad_syntax.cs",
+      "target_qn": "fixtures/csharp/bad_syntax.cs::import::csharp:1",
+      "file_path": "fixtures/csharp/bad_syntax.cs",
+      "line": 1,
+      "confidence": 1.0,
+      "confidence_tier": "using_directive",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/csharp/bad_syntax.cs",
+      "target_qn": "fixtures/csharp/bad_syntax.cs::namespace::Demo.App",
+      "file_path": "fixtures/csharp/bad_syntax.cs",
+      "line": 3,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    }
+  ]
 }

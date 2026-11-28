@@ -28,6 +28,7 @@ mod metrics;
 mod postprocess;
 mod query;
 mod readiness;
+mod repo_root;
 mod review;
 mod serve;
 mod session;

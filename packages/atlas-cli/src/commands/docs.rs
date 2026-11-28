@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use atlas_core::GraphToolRequirement;
-use atlas_repo::{find_repo_root, normalize_repo_file_path};
+use atlas_repo::normalize_repo_file_path;
 use atlas_review::{DocsSectionLookup, DocsSectionSelector, lookup_docs_section};
 use atlas_store_sqlite::Store;
 use camino::Utf8Path;
@@ -46,7 +46,7 @@ pub fn run_docs_section(cli: &Cli) -> Result<()> {
     }
 
     let repo = resolve_repo(cli)?;
-    let repo_root = find_repo_root(Utf8Path::new(&repo)).context("cannot find git repo root")?;
+    let repo_root = Utf8Path::new(&repo).to_owned();
     let canonical = normalize_repo_file_path(repo_root.as_path(), path)
         .map_err(|error| match error {
             atlas_repo::RepoPathError::PathNotFound { .. } => {

@@ -19,6 +19,9 @@ use crate::traits::{LangParser, ParseContext};
 
 const RUBY_QUERY: &str = include_str!("../../queries/ruby.scm");
 
+/// Bump when Ruby extraction rules change; reason: initial revision.
+pub const EXTRACTOR_REVISION: u32 = 1;
+
 pub struct RubyParser {
     language: tree_sitter::Language,
 }

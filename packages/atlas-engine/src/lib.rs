@@ -17,6 +17,10 @@ pub mod query_log;
 
 mod build;
 pub mod doctor;
+mod heritage;
+mod import_edges;
+mod import_files;
+mod java_calls;
 mod package_resolution;
 mod postprocess;
 mod reachability;
@@ -46,6 +50,8 @@ pub use doctor::{
 pub use embedding::{
     DEFAULT_EMBED_CHUNK_LIMIT, EmbedChunkOptions, EmbedChunkReport, embed_pending_chunks,
 };
+pub use heritage::{HeritageSummary, refresh_heritage_edges};
+pub use import_edges::{ImportEdgeSummary, refresh_import_edges};
 pub use lang_policy::{Feature, LangEntry, LanguagePolicy, Maturity};
 pub use postprocess::{
     POSTPROCESS_STAGE_ARCHITECTURE_METRICS, POSTPROCESS_STAGE_COMMUNITIES, POSTPROCESS_STAGE_FLOWS,

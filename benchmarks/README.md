@@ -329,6 +329,68 @@ as missed edges, shadowed names are dropped on both sides, and
 `edges.jsonl` format so it can be dropped into the codegraph-bench harness
 as an adapter output.
 
+### Reproducing the B1 table
+
+Fixtures and truth keys are frozen for accuracy work: `benchmarks/data/`,
+`benchmarks/datasets/codegraph-bench/truth/`, `benchmarks/suites/codegraph.py`
+scoring rules, and the thresholds in this document must not change to move a
+score. Only Atlas code and harness correctness fixes are in scope.
+
+Setup and run:
+
+```bash
+# 1. truth keys (data-v1 release, verified by the script)
+#    sha256 truth.tar.gz = c3b0edb9…319cc5, unpacked under
+#    benchmarks/datasets/codegraph-bench/truth/<repo>/
+
+# 2. pinned checkouts at pins.toml commits are created on demand under
+#    benchmarks/.work/codegraph/repos/ (shallow fetch of the exact SHA)
+
+# 3. run all 9 subjects and print the aggregate table
+benchmarks/scripts/codegraph_all.sh --atlas target/release/atlas
+
+# 4. classify missed truth edges for one subject (analysis only)
+python3 benchmarks/scripts/codegraph_misses.py \
+    --truth-dir benchmarks/datasets/codegraph-bench/truth/django \
+    --db benchmarks/.work/codegraph/work-all/django/codegraph-worldtree.db \
+    --relation CALLS
+```
+
+`pipeshub-py` and `pipeshub-ts` are subdirectories of the same fork. They are
+indexed as their own roots (a nested `git init` is the temporary workaround)
+so persisted paths match the truth keys (`app/...`, `lib/...`). The
+`--repo <subdir>` fix replaces that workaround in the accuracy patch.
+
+The script also writes an explicit 300 s build budget into each checkout;
+the default 30 s wall limit silently degrades large subjects and makes runs
+non-reproducible. Scoring follows the official `score_tool.py` rules: only
+predicted edges whose source file is in the answer key are counted, endpoints
+use dotted qualified-name normalization, and predictions touching a
+`shadowed.json` name are dropped exactly like truth keys.
+
+Atlas builds through the harness use `--no-backup`; this is a benchmark-only
+choice and does not change the production backup policy.
+
+Latest Atlas run (2026-11-27, all 9 pinned subjects, 300 s build budget,
+official-scorer alignment):
+
+| repo | overall F1 | calls | heritage | imports | imports_from |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| requests | 0.933 | 0.893 | 1.000 | 0.954 | 0.994 |
+| django | 0.817 | 0.708 | 0.975 | 0.995 | 0.969 |
+| excalidraw | 0.865 | 0.627 | 0.750 | 0.994 | 0.998 |
+| gin | 0.867 | 0.867 | — | — | — |
+| client-go | 0.791 | 0.791 | — | — | — |
+| spring-petclinic | 0.977 | 0.981 | 0.800 | 1.000 | — |
+| guava | 0.852 | 0.828 | 0.913 | 0.988 | — |
+| pipeshub-py | 0.837 | 0.783 | 1.000 | 0.991 | 0.975 |
+| pipeshub-ts | 0.942 | 0.805 | — | 0.999 | 0.998 |
+| **micro (all 9)** | **0.835** | | | | |
+
+Remaining gap to the published parity floor (0.842) is calls recall on
+Python/Go/TS: dynamic receivers have no type evidence, and receiver narrowing
+past constructor-assigned locals is not implemented.
+
 ## Not automated here: external suites worth running against Atlas
 
 These are separate harnesses; recipes for wiring Atlas in:
