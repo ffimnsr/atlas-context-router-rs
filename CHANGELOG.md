@@ -82,6 +82,51 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 - drop the unused `windows-sys` target dependency from `atlas-cli` and the stale `#[allow(deprecated)]` around `std::env::home_dir`; allow `Zlib` in `deny.toml` for `foldhash` 0.2 and remove the obsolete `number_prefix` advisory ignore now that `indicatif` 0.18 no longer pulls it
 - extract the Unix stdio broker (daemon attach/spawn, stdio relay, reconnect loop) and its signal handling into `commands/platform/broker.rs` / `commands/platform/broker_signals.rs`, bringing `platform.rs` back under the 1K LOC threshold
 
+## 1.7.17 - 2026-11-29
+
+### Features
+
+- add graphify-derived graph capabilities and pre-write backups (`ec29d68`)
+- add external benchmark harness (locomo, longmemeval, crosstool, codegraph, rag, perf) (`ff36dce`)
+- finish graph capability patch phases 3-12, 14-15 (`98a148f`)
+- complete graph capability improvement patch (`83ed531`)
+- add personamem benchmark suite (`88dfe68`)
+- load benchmark QA credentials from benchmarks/.env (`b94a029`)
+- raise code-graph edge accuracy to b1 parity envelope (`f95c544`)
+- raise code-graph accuracy across codegraph-bench B1 subjects (`89d9414`)
+
+
+### Fixes
+
+- repair locomo benchmark and memory recall ranking (`83e00a0`)
+- correct longmemeval benchmark to session-level recall (`cd3f298`)
+- repair crosstool benchmark retrieval and agent wiring (`09b1270`)
+- identify benchmark client to OpenCode Go (`0336c4a`)
+- create crosstool work dir and document ERPNext build budget (`387b456`)
+- repair intra-doc link in atlas-core and update fuzz options (`f020085`)
+- stamp repo provenance during edge rewrites (`31c6648`)
+
+
+### Documentation
+
+- add graph capability improvement plan and issue checklist (`f36bb55`)
+- plan Atlas memory recall quality improvements (`019b594`)
+- add plan to update accuracy of code graph (`a618a6c`)
+- add build performance and query cache optimization roadmap (`4fa6199`)
+
+
+### Maintenance
+
+- cache compiled static tree-sitter queries in atlas-parser (`be7c892`)
+- tune sqlite bulk writes and cache parser regexes (`c68ded3`)
+- switch to mimalloc and eliminate redundant ast metadata clones (`0a08417`)
+
+
+### Other Changes
+
+- update erpnext seed crosstool bench (`d4f226b`)
+
+
 ## 1.7.16 - 2026-11-23
 
 ### Features
