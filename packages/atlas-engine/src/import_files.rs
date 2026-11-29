@@ -672,7 +672,12 @@ fn python_import_statements(source: &str) -> Vec<String> {
     let mut statements = Vec::new();
     let mut current: Option<String> = None;
     for line in source.lines() {
-        let trimmed = line.trim();
+        // Trailing comments (`from x import (  # isort:skip`) must not become
+        // the first name of the statement or the whole import is lost.
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
         match current.as_mut() {
             None => {
                 if !(trimmed.starts_with("from ") || trimmed.starts_with("import ")) {

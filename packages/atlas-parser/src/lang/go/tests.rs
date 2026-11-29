@@ -411,3 +411,80 @@ func (f *Foo) Baz() { alias := f; alias.Baz(); helper() }"#;
     assert_eq!(facts.variables.len(), 2);
     assert_eq!(facts.calls.len(), 2);
 }
+
+#[test]
+fn duplicate_method_names_keep_call_edges() {
+    // Two receiver types may declare methods with the same name in one file;
+    // both bodies must still attribute their calls (client-go regression).
+    let src = "package main\n\
+type A struct{}\n\
+func (a *A) Run() { helperA() }\n\
+type B struct{}\n\
+func (b *B) Run() { helperB() }\n\
+func helperA() {}\n\
+func helperB() {}\n";
+    let pf = parse(src);
+    let targets: Vec<&str> = pf
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Calls)
+        .map(|e| e.target_qn.as_str())
+        .collect();
+    assert!(
+        targets.contains(&"cmd/main.go::fn::helperA"),
+        "{:?}",
+        targets
+    );
+    assert!(
+        targets.contains(&"cmd/main.go::fn::helperB"),
+        "{:?}",
+        targets
+    );
+    assert_eq!(
+        targets
+            .iter()
+            .filter(|target| target.ends_with("helperA"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn interface_method_specs_are_nodes() {
+    let src = "package main\ntype Client interface { Get() *Request; Close() error }";
+    let pf = parse(src);
+    let get = pf
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Method && n.name == "Get")
+        .expect("interface method node");
+    assert_eq!(get.qualified_name, "cmd/main.go::method::Client.Get");
+    assert_eq!(get.return_type.as_deref(), Some("*Request"));
+    assert!(
+        pf.nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Method && n.name == "Close")
+    );
+}
+
+#[test]
+fn typed_field_receiver_records_receiver_type() {
+    // Get lives in another package/file at parse time, so the edge stays a
+    // text target and must carry the inferred receiver type for the engine.
+    let src = "package main\n\
+type RESTClient struct{}\n\
+type Client struct { rest *RESTClient }\n\
+func (c *Client) Run() { c.rest.Get() }\n";
+    let pf = parse(src);
+    let edge = pf
+        .edges
+        .iter()
+        .find(|e| e.kind == EdgeKind::Calls && e.source_qn.ends_with("Client.Run"))
+        .expect("chain call edge");
+    assert_eq!(edge.confidence_tier.as_deref(), Some("text"));
+    let receiver_type = edge
+        .extra_json
+        .get("receiver_type")
+        .and_then(|value| value.as_str());
+    assert_eq!(receiver_type, Some("RESTClient"), "edge: {:?}", edge);
+}

@@ -282,6 +282,65 @@ fn visit_type_spec(
         ctx.rel_path,
         start_line(node),
     ));
+    if type_prefix == "interface"
+        && let Some(type_node) = node.child_by_field_name("type")
+    {
+        visit_interface_methods(type_node, name, ctx, package_qn, nodes, edges);
+    }
+}
+
+/// Emit interface method specs as `Method` nodes.
+///
+/// Go declares interface methods without a body, so they are not
+/// `method_declaration` nodes. The engine needs them (qualified name plus
+/// return type) to resolve typed receiver chains through an interface.
+fn visit_interface_methods(
+    interface_type: TsNode<'_>,
+    interface_name: &str,
+    ctx: &ParseContext<'_>,
+    package_qn: &str,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) {
+    let mut cursor = interface_type.walk();
+    for member in interface_type.children(&mut cursor) {
+        if member.kind() != "method_elem" {
+            continue;
+        }
+        let Some(name) = field_text(member, "name", ctx.source) else {
+            continue;
+        };
+        let qn = format!("{}::method::{}.{}", ctx.rel_path, interface_name, name);
+        let params = field_text(member, "parameters", ctx.source).map(|s| s.to_owned());
+        let ret = field_text(member, "result", ctx.source).map(|s| s.to_owned());
+        nodes.push(Node {
+            id: NodeId::UNSET,
+            kind: NodeKind::Method,
+            name: name.to_owned(),
+            qualified_name: qn.clone(),
+            file_path: ctx.rel_path.to_owned(),
+            line_start: start_line(member),
+            line_end: end_line(member),
+            language: "go".to_owned(),
+            parent_name: Some(package_qn.to_owned()),
+            params,
+            return_type: ret,
+            modifiers: None,
+            is_test: false,
+            file_hash: ctx.file_hash.to_owned(),
+            extra_json: serde_json::json!({
+                "receiver_type": interface_name,
+                "interface_method": true,
+            }),
+            repo_provenance: None,
+        });
+        edges.push(contains_edge(
+            package_qn,
+            &qn,
+            ctx.rel_path,
+            start_line(member),
+        ));
+    }
 }
 
 pub(super) fn visit_imports(
@@ -291,66 +350,77 @@ pub(super) fn visit_imports(
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
 ) {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.kind() == "import_spec" {
-            let mut ic = child.walk();
-            for n in child.children(&mut ic) {
-                if n.kind() == "interpreted_string_literal" || n.kind() == "raw_string_literal" {
-                    let raw = node_text(n, ctx.source);
-                    let path = raw.trim_matches('"').trim_matches('`');
-                    let qn = format!("{}::import::{}", ctx.rel_path, path);
-                    let alias = child
-                        .child_by_field_name("name")
-                        .map(|name| node_text(name, ctx.source).to_owned())
-                        .or_else(|| {
-                            let mut cc = child.walk();
-                            child
-                                .children(&mut cc)
-                                .find(|part| part.kind() == "identifier")
-                                .map(|part| node_text(part, ctx.source).to_owned())
-                        })
-                        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_owned());
-                    nodes.push(Node {
-                        id: NodeId::UNSET,
-                        kind: NodeKind::Import,
-                        name: path.to_owned(),
-                        qualified_name: qn.clone(),
-                        file_path: ctx.rel_path.to_owned(),
-                        line_start: start_line(n),
-                        line_end: end_line(n),
-                        language: "go".to_owned(),
-                        parent_name: Some(package_qn.to_owned()),
-                        params: None,
-                        return_type: None,
-                        modifiers: None,
-                        is_test: false,
-                        file_hash: ctx.file_hash.to_owned(),
-                        extra_json: serde_json::json!({
-                            "source": path,
-                            "bindings": [
-                                {
-                                    "local": alias,
-                                    "imported": path,
-                                    "kind": "package"
-                                }
-                            ],
-                        }),
-                        repo_provenance: None,
-                    });
-                    edges.push(Edge {
-                        id: 0,
-                        kind: EdgeKind::Imports,
-                        source_qn: package_qn.to_owned(),
-                        target_qn: qn,
-                        file_path: ctx.rel_path.to_owned(),
-                        line: Some(start_line(n)),
-                        confidence: 1.0,
-                        confidence_tier: Some("definite".to_owned()),
-                        extra_json: serde_json::Value::Null,
-                        repo_provenance: None,
-                    });
-                }
+    // Grouped imports nest `import_spec` under `import_spec_list`; a single
+    // import keeps the spec directly under `import_declaration`. Walk both.
+    let mut specs = Vec::new();
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        let mut cursor = current.walk();
+        for child in current.children(&mut cursor) {
+            match child.kind() {
+                "import_spec" => specs.push(child),
+                "import_spec_list" => stack.push(child),
+                _ => {}
+            }
+        }
+    }
+    for child in specs {
+        let mut ic = child.walk();
+        for n in child.children(&mut ic) {
+            if n.kind() == "interpreted_string_literal" || n.kind() == "raw_string_literal" {
+                let raw = node_text(n, ctx.source);
+                let path = raw.trim_matches('"').trim_matches('`');
+                let qn = format!("{}::import::{}", ctx.rel_path, path);
+                let alias = child
+                    .child_by_field_name("name")
+                    .map(|name| node_text(name, ctx.source).to_owned())
+                    .or_else(|| {
+                        let mut cc = child.walk();
+                        child
+                            .children(&mut cc)
+                            .find(|part| part.kind() == "identifier")
+                            .map(|part| node_text(part, ctx.source).to_owned())
+                    })
+                    .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_owned());
+                nodes.push(Node {
+                    id: NodeId::UNSET,
+                    kind: NodeKind::Import,
+                    name: path.to_owned(),
+                    qualified_name: qn.clone(),
+                    file_path: ctx.rel_path.to_owned(),
+                    line_start: start_line(n),
+                    line_end: end_line(n),
+                    language: "go".to_owned(),
+                    parent_name: Some(package_qn.to_owned()),
+                    params: None,
+                    return_type: None,
+                    modifiers: None,
+                    is_test: false,
+                    file_hash: ctx.file_hash.to_owned(),
+                    extra_json: serde_json::json!({
+                        "source": path,
+                        "bindings": [
+                            {
+                                "local": alias,
+                                "imported": path,
+                                "kind": "package"
+                            }
+                        ],
+                    }),
+                    repo_provenance: None,
+                });
+                edges.push(Edge {
+                    id: 0,
+                    kind: EdgeKind::Imports,
+                    source_qn: package_qn.to_owned(),
+                    target_qn: qn,
+                    file_path: ctx.rel_path.to_owned(),
+                    line: Some(start_line(n)),
+                    confidence: 1.0,
+                    confidence_tier: Some("definite".to_owned()),
+                    extra_json: serde_json::Value::Null,
+                    repo_provenance: None,
+                });
             }
         }
     }

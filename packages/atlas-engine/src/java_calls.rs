@@ -27,6 +27,11 @@ struct JavaType {
     path: String,
     bases: Vec<String>,
     methods: HashMap<String, String>,
+    /// Method names declared `static` on this type.
+    static_methods: HashSet<String>,
+    /// The type itself has no enclosing instance (top-level, interface, enum,
+    /// or `static` nested class).
+    static_type: bool,
     fields: HashMap<String, String>,
 }
 
@@ -83,7 +88,35 @@ impl JavaResolver {
             .as_deref()
             .or(meta.enclosing_type.as_deref())?;
         let start = self.resolve_type(file, receiver_type, config, repo_root)?;
-        let target = self.method_in_hierarchy(start, &meta.callee_name, config, repo_root);
+        let target = self
+            .method_in_hierarchy(start, &meta.callee_name, config, repo_root)
+            .or_else(|| self.method_in_owner_chain(start, &meta.callee_name, config, repo_root))
+            .or_else(|| {
+                // Only anonymous bodies fall back to the named enclosing type:
+                // a normal receiver that lacks the method is evidence of an
+                // external/dynamic dispatch, not an enclosing-scope call.
+                if !meta
+                    .receiver_kind
+                    .as_deref()
+                    .is_some_and(|kind| kind.starts_with("anonymous"))
+                {
+                    return None;
+                }
+                let enclosing = meta.enclosing_type.as_deref()?;
+                if enclosing == receiver_type {
+                    return None;
+                }
+                let owner = self.resolve_type(file, enclosing, config, repo_root)?;
+                if meta.enclosing_static.unwrap_or(false) {
+                    // A static callable has no enclosing instance, so only
+                    // static members of the enclosing type are reachable.
+                    return owner.static_methods.get(&meta.callee_name).cloned();
+                }
+                self.method_in_hierarchy(owner, &meta.callee_name, config, repo_root)
+                    .or_else(|| {
+                        self.method_in_owner_chain(owner, &meta.callee_name, config, repo_root)
+                    })
+            });
         target.map(|qn| (qn, "java_method", 0.9))
     }
 }
@@ -126,6 +159,8 @@ impl JavaIndex {
                         path: type_path.to_owned(),
                         bases,
                         methods: HashMap::new(),
+                        static_methods: HashSet::new(),
+                        static_type: node.kind != NodeKind::Class || is_static_declaration(node),
                         fields: HashMap::new(),
                     },
                 );
@@ -140,6 +175,9 @@ impl JavaIndex {
                 local_type
                     .methods
                     .insert(name.to_owned(), node.qualified_name.clone());
+                if is_static_declaration(node) {
+                    local_type.static_methods.insert(name.to_owned());
+                }
             }
             if node.kind == NodeKind::Variable
                 && node.extra_json.get("kind").and_then(|v| v.as_str()) == Some("field")
@@ -333,6 +371,33 @@ impl JavaResolver {
     ) -> Option<&'a JavaType> {
         self.resolve_type(&owner.file, base, config, repo_root)
     }
+
+    /// Declaring-enclosing-type lookup: a nested class may call members of its
+    /// outer classes unqualified (`Maps.FilteredEntryNavigableMap` -> `Maps`).
+    /// Walks the owner chain from the innermost enclosing type outward. A type
+    /// without an enclosing instance (static nested, interface, enum) can only
+    /// reach `static` outer members.
+    fn method_in_owner_chain(
+        &self,
+        start: &JavaType,
+        method: &str,
+        config: &ResolverConfig,
+        repo_root: &Utf8Path,
+    ) -> Option<String> {
+        let mut owner = start.path.rsplit_once('.').map(|(outer, _)| outer);
+        while let Some(path) = owner {
+            if let Some(java_type) = self.index.types.get(&(start.file.clone(), path.to_owned())) {
+                let eligible = !start.static_type || java_type.static_methods.contains(method);
+                if eligible
+                    && let Some(qn) = self.method_in_hierarchy(java_type, method, config, repo_root)
+                {
+                    return Some(qn);
+                }
+            }
+            owner = path.rsplit_once('.').map(|(outer, _)| outer);
+        }
+        None
+    }
 }
 
 fn preferred_by_root<'a>(candidates: Vec<&'a JavaType>, caller_file: &str) -> Option<&'a JavaType> {
@@ -401,6 +466,13 @@ fn type_like(kind: NodeKind) -> bool {
         kind,
         NodeKind::Class | NodeKind::Interface | NodeKind::Struct | NodeKind::Trait | NodeKind::Enum
     )
+}
+
+/// Node modifiers contain `static`.
+fn is_static_declaration(node: &Node) -> bool {
+    node.modifiers
+        .as_deref()
+        .is_some_and(|modifiers| modifiers.split_whitespace().any(|word| word == "static"))
 }
 
 #[cfg(test)]

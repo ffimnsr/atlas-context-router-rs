@@ -16,6 +16,8 @@
 
 (field_declaration) @atlas.definition.variable
 
+(enum_constant) @atlas.definition.enum_constant
+
 (method_invocation) @atlas.call
 
 (object_creation_expression) @atlas.call.constructor

@@ -77,7 +77,7 @@
       "parent_name": "fixtures/java/core.java::package::demo.app",
       "params": null,
       "return_type": null,
-      "modifiers": null,
+      "modifiers": "@Service",
       "is_test": false,
       "file_hash": "fixture-hash",
       "extra_json": null
@@ -113,7 +113,7 @@
       "parent_name": "fixtures/java/core.java::class::Main",
       "params": "()",
       "return_type": "void",
-      "modifiers": null,
+      "modifiers": "@Trace",
       "is_test": false,
       "file_hash": "fixture-hash",
       "extra_json": null
@@ -204,6 +204,26 @@
       "is_test": false,
       "file_hash": "fixture-hash",
       "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "variable",
+      "name": "ON",
+      "qualified_name": "fixtures/java/core.java::field::Mode.ON",
+      "file_path": "fixtures/java/core.java",
+      "line_start": 20,
+      "line_end": 20,
+      "language": "java",
+      "parent_name": "fixtures/java/core.java::enum::Mode",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": {
+        "kind": "field",
+        "type": "Mode"
+      }
     }
   ],
   "edges": [
@@ -330,6 +350,17 @@
     },
     {
       "id": 0,
+      "kind": "contains",
+      "source_qn": "fixtures/java/core.java::enum::Mode",
+      "target_qn": "fixtures/java/core.java::field::Mode.ON",
+      "file_path": "fixtures/java/core.java",
+      "line": 20,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
       "kind": "calls",
       "source_qn": "fixtures/java/core.java::method::Main.run",
       "target_qn": "fixtures/java/core.java::method::Main.helper",
@@ -342,7 +373,23 @@
         "receiver_text": null,
         "receiver_type": "Main",
         "receiver_kind": "implicit",
-        "enclosing_type": "Main"
+        "enclosing_type": "Main",
+        "enclosing_static": false
+      }
+    },
+    {
+      "id": 0,
+      "kind": "calls",
+      "source_qn": "fixtures/java/core.java::field::Mode.ON",
+      "target_qn": "fixtures/java/core.java::enum::Mode",
+      "file_path": "fixtures/java/core.java",
+      "line": 20,
+      "confidence": 1.0,
+      "confidence_tier": "same_file",
+      "extra_json": {
+        "callee_name": "<init>",
+        "receiver_kind": "new",
+        "enclosing_type": "Mode"
       }
     }
   ]

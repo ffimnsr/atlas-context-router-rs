@@ -318,6 +318,23 @@ after owner graphs are refreshed and before call-target reconciliation:
   container initializers, decorator calls, `super()`, and constructor-assigned
   locals feed import-aware resolution; an unknown receiver never guesses a
   repo-unique method.
+- **TS/JS calls.** A repo-wide type index resolves typed receivers from
+  parameter annotations, annotated locals, `new` locals, and class fields;
+  class-property functions and object-literal members are nodes, and
+  constructor endpoints use the `<constructor>` spelling. Name-only
+  same-package guessing is disabled for JS/TS: measured precision was below
+  0.4, so unresolved member calls stay unresolved.
+- **Reference edges.** With `[graph] reference_edges = true`, a deterministic
+  pass emits `calls` edges with tier `type_reference` (0.9) for type/annotation
+  references that resolve to exactly one repo type (parameter and return
+  annotations, field types, TS type-alias bodies). The source is the declaring
+  callable, field, or the file for type aliases. These edges carry a distinct
+  tier so call-graph consumers can filter them; the flag is off by default.
+  Residual: source-level annotation scanning cannot reproduce the SCIP
+  reference selection used by the frozen answer keys (measured precision
+  9-13% on excalidraw with several narrowing rules), so enabling it degrades
+  the invocation-only call graph; exact reference parity is recorded as a
+  truth-semantics residual rather than shipped on by default.
 
 Both passes delete their own tier prefix before re-emission, sort inputs, and
 emit only on unique targets, so repeated runs are idempotent and deterministic.

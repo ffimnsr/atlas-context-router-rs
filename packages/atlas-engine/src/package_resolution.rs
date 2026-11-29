@@ -23,6 +23,9 @@ pub(crate) struct CallMeta {
     /// Dotted owner path of the declaring type (`Outer.Inner`), used when the
     /// call has an implicit receiver.
     pub(crate) enclosing_type: Option<String>,
+    /// True when the nearest enclosing callable is `static`; anonymous bodies
+    /// then have no enclosing instance and may only reach static members.
+    pub(crate) enclosing_static: Option<bool>,
 }
 
 /// Import binding captured from an `Import` node.
@@ -62,12 +65,16 @@ pub(crate) fn call_meta(edge: &atlas_core::Edge) -> Option<CallMeta> {
         .and_then(|value| value.as_str())
         .map(str::to_owned)
         .filter(|value| !value.is_empty());
+    let enclosing_static = extra
+        .get("enclosing_static")
+        .and_then(|value| value.as_bool());
     Some(CallMeta {
         callee_name,
         receiver_text,
         receiver_type,
         receiver_kind,
         enclosing_type,
+        enclosing_static,
     })
 }
 
@@ -179,6 +186,10 @@ pub(crate) fn resolve_same_package_target(
         ctx.allowed_repo_ids,
     )
     .ok()?;
+    // Interface method specs are declarations, not implementations. A weak
+    // name-only guess must prefer the concrete method; interface-typed calls
+    // are resolved by the typed pass instead.
+    candidates.retain(|node| !is_interface_method(node));
     // A bare Python call cannot reach a method of an unrelated class; only
     // module functions and type constructors are plausible targets.
     if ctx.language == "python" && meta.receiver_text.is_none() {
@@ -209,6 +220,17 @@ pub(crate) fn resolve_same_package_target(
         .unwrap_or_else(|| Utf8Path::new(""));
 
     if let Some(current_owner) = current_owner {
+        if ctx.language == "go" {
+            // Go packages are directories. A repo-unique name in another
+            // directory is a different package, so only same-directory
+            // candidates are evidence.
+            let same_dir_matches: Vec<Node> = candidates
+                .into_iter()
+                .filter(|node| node.file_path != ctx.path)
+                .filter(|node| same_dir(current_dir, &node.file_path))
+                .collect();
+            return unique_node(same_dir_matches).map(|node| (node, "same_package", 0.65));
+        }
         let same_owner_matches: Vec<Node> = candidates
             .iter()
             .filter(|node| node.file_path != ctx.path)
@@ -307,6 +329,14 @@ fn method_receiver_name(node: &Node) -> Option<&str> {
                 .map(|(receiver, _)| receiver)
                 .or_else(|| tail.rsplit_once('.').map(|(receiver, _)| receiver))
         })
+}
+
+fn is_interface_method(node: &Node) -> bool {
+    node.extra_json
+        .as_object()
+        .and_then(|extra| extra.get("interface_method"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
 }
 
 fn same_dir(current_dir: &Utf8Path, candidate_path: &str) -> bool {

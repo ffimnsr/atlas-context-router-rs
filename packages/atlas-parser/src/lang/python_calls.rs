@@ -13,10 +13,16 @@ use tree_sitter::Node as TsNode;
 
 use crate::ast_helpers::{node_text, start_line};
 use crate::lang::common::{call_edge, call_target};
+use crate::lang::python_types::{base_chain, parameter_types, return_type_name, simple_type_name};
 
 use super::python::{PythonSyntaxFacts, node_key};
 
+/// Method names that a Python builtin container or resource protocol defines.
+/// An untyped attribute receiver gives no evidence that a repo class is meant.
+const UNTYPED_ATTRIBUTE_BLOCKED: &[&str] = &["get", "close", "release", "sub"];
+
 type Callables = HashMap<String, Vec<String>>;
+type SelfFieldTypes = HashMap<(String, String), String>;
 
 pub(crate) fn resolve_python_calls(
     root: TsNode<'_>,
@@ -26,8 +32,11 @@ pub(crate) fn resolve_python_calls(
     nodes: &[Node],
 ) -> Vec<Edge> {
     let callables = callable_index(nodes);
+    let classes = class_index(nodes);
     let class_bases = class_base_index(nodes);
     let mut var_types: HashMap<(String, String), String> = HashMap::new();
+    let mut self_field_types: SelfFieldTypes = HashMap::new();
+    let return_types = return_type_index(nodes);
     let mut edges = Vec::new();
     let mut scope: Vec<String> = Vec::new();
     let mut class_path: Option<String> = None;
@@ -38,14 +47,34 @@ pub(crate) fn resolve_python_calls(
         rel_path,
         facts,
         &callables,
+        &classes,
         &class_bases,
+        &return_types,
         &mut var_types,
+        &mut self_field_types,
         &mut scope,
         &mut class_path,
         &mut field_qn,
         &mut edges,
     );
     edges
+}
+
+/// Callable qualified name -> simple return-annotation type.
+fn return_type_index(nodes: &[Node]) -> HashMap<String, String> {
+    let mut index = HashMap::new();
+    for node in nodes {
+        if !matches!(
+            node.kind,
+            NodeKind::Function | NodeKind::Method | NodeKind::Test
+        ) {
+            continue;
+        }
+        if let Some(return_type) = node.return_type.as_deref().and_then(return_type_name) {
+            index.insert(node.qualified_name.clone(), return_type);
+        }
+    }
+    index
 }
 
 /// Class tail path -> declared base names (last dotted segment).
@@ -88,6 +117,20 @@ fn callable_index(nodes: &[Node]) -> Callables {
             NodeKind::Function | NodeKind::Method | NodeKind::Test
         );
         if callable {
+            index
+                .entry(node.name.clone())
+                .or_default()
+                .push(node.qualified_name.clone());
+        }
+    }
+    index
+}
+
+/// Same-file class qualified names by class name (constructor calls).
+fn class_index(nodes: &[Node]) -> Callables {
+    let mut index: Callables = HashMap::new();
+    for node in nodes {
+        if node.kind == NodeKind::Class {
             index
                 .entry(node.name.clone())
                 .or_default()
@@ -152,8 +195,11 @@ fn walk_python_calls<'a>(
     rel_path: &str,
     facts: &PythonSyntaxFacts,
     callables: &Callables,
+    classes: &Callables,
     class_bases: &HashMap<String, Vec<String>>,
+    return_types: &HashMap<String, String>,
     var_types: &mut HashMap<(String, String), String>,
+    self_field_types: &mut SelfFieldTypes,
     scope: &mut Vec<String>,
     class_path: &mut Option<String>,
     field_qn: &mut Option<String>,
@@ -186,8 +232,11 @@ fn walk_python_calls<'a>(
                 rel_path,
                 facts,
                 callables,
+                classes,
                 class_bases,
+                return_types,
                 var_types,
+                self_field_types,
                 scope,
                 class_path,
                 field_qn,
@@ -232,8 +281,11 @@ fn walk_python_calls<'a>(
                 rel_path,
                 facts,
                 callables,
+                classes,
                 class_bases,
+                return_types,
                 var_types,
+                self_field_types,
                 scope,
                 class_path,
                 field_qn,
@@ -246,6 +298,51 @@ fn walk_python_calls<'a>(
         }
         *field_qn = previous;
         return;
+    }
+    if node.kind() == "assignment"
+        && scope.last().is_some()
+        && let Some(owner) = class_path.as_deref()
+        && let Some(left) = node.child_by_field_name("left")
+        && left.kind() == "attribute"
+        && let Some(object) = left.child_by_field_name("object")
+        && node_text(object, source) == "self"
+        && let Some(attribute) = left.child_by_field_name("attribute")
+        && let Some(right) = node.child_by_field_name("right")
+    {
+        // `self.x = param`: carry the annotated parameter type onto the field
+        // so `self.x.m()` in any method of the class resolves.
+        let receiver = format!("self.{}", node_text(attribute, source));
+        let type_name = if right.kind() == "identifier" {
+            var_types
+                .get(&(
+                    scope.last().cloned().unwrap_or_default(),
+                    node_text(right, source).to_owned(),
+                ))
+                .cloned()
+        } else if right.kind() == "call" {
+            right
+                .child_by_field_name("function")
+                .map(|function| node_text(function, source))
+                .and_then(simple_type_name)
+                .or_else(|| {
+                    // `self.x = factory()` with a same-file factory: use the
+                    // factory's return annotation.
+                    let function = right.child_by_field_name("function")?;
+                    let callee = node_text(function, source);
+                    let name = callee.rsplit('.').next().unwrap_or(callee);
+                    let qns = callables.get(name)?;
+                    let mut targets = qns.iter().filter(|qn| return_types.contains_key(*qn));
+                    match (targets.next(), targets.next()) {
+                        (Some(target), None) => return_types.get(target).cloned(),
+                        _ => None,
+                    }
+                })
+        } else {
+            None
+        };
+        if let Some(type_name) = type_name {
+            self_field_types.insert((owner.to_owned(), receiver), type_name);
+        }
     }
     if matches!(node.kind(), "assignment" | "annotated_assignment")
         && (scope.last().is_some() || class_path.is_none())
@@ -267,6 +364,23 @@ fn walk_python_calls<'a>(
                 (owner, node_text(left, source).to_owned()),
                 type_name.to_owned(),
             );
+        } else if right.kind() == "call"
+            && let Some(owner) = scope.last().cloned()
+            && let Some(qns) = callables.get(type_name)
+        {
+            // `x = factory()`: propagate the factory's return annotation so a
+            // later `x.m()` is typed (same-file evidence only).
+            let mut targets = qns
+                .iter()
+                .filter(|qn| !qn.contains("::test::") && !(**qn == owner));
+            if let (Some(target), None) = (targets.next(), targets.next())
+                && let Some(return_type) = return_types.get(target)
+            {
+                var_types.insert(
+                    (owner, node_text(left, source).to_owned()),
+                    return_type.clone(),
+                );
+            }
         }
     }
     if node.kind() == "function_definition"
@@ -283,7 +397,13 @@ fn walk_python_calls<'a>(
                     .then_some(candidate)
             });
         if let Some(candidate) = pushed {
-            scope.push(candidate);
+            scope.push(candidate.clone());
+            // Annotated parameters are receiver evidence for this callable.
+            if let Some(parameters) = node.child_by_field_name("parameters") {
+                for (name, type_name) in parameter_types(parameters, source) {
+                    var_types.insert((candidate.clone(), name), type_name);
+                }
+            }
             let previous_field = field_qn.take();
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
@@ -293,8 +413,11 @@ fn walk_python_calls<'a>(
                     rel_path,
                     facts,
                     callables,
+                    classes,
                     class_bases,
+                    return_types,
                     var_types,
+                    self_field_types,
                     scope,
                     class_path,
                     field_qn,
@@ -314,8 +437,11 @@ fn walk_python_calls<'a>(
                     rel_path,
                     facts,
                     callables,
+                    classes,
                     class_bases,
+                    return_types,
                     var_types,
+                    self_field_types,
                     scope,
                     class_path,
                     field_qn,
@@ -332,17 +458,23 @@ fn walk_python_calls<'a>(
             .or_else(|| field_qn.clone())
             .or_else(|| class_path.is_none().then(|| rel_path.to_owned()));
         if let Some(caller_qn) = caller_qn {
+            let before = edges.len();
             emit_python_call(
                 node,
                 source,
                 rel_path,
                 callables,
+                classes,
                 class_bases,
                 var_types,
+                self_field_types,
                 class_path.as_deref(),
                 &caller_qn,
                 edges,
             );
+            if let Some(edge) = edges.get_mut(before) {
+                attach_assignment_context(edge, node, source);
+            }
         }
     }
     let mut cursor = node.walk();
@@ -353,13 +485,73 @@ fn walk_python_calls<'a>(
             rel_path,
             facts,
             callables,
+            classes,
             class_bases,
+            return_types,
             var_types,
+            self_field_types,
             scope,
             class_path,
             field_qn,
             edges,
         );
+    }
+}
+
+/// Record assignment context on the emitted edge so the engine can propagate
+/// resolved return types: `x = call()` / `x = await call()` seed a local,
+/// `self.field = call()` seeds a class field.
+fn attach_assignment_context(edge: &mut Edge, call: TsNode<'_>, source: &[u8]) {
+    let mut current = call;
+    while let Some(parent) = current.parent() {
+        if matches!(parent.kind(), "await" | "parenthesized_expression") {
+            current = parent;
+        } else {
+            let right = parent.child_by_field_name("right");
+            let matches_right = right.is_some_and(|right| {
+                right.start_byte() == current.start_byte() && right.end_byte() == current.end_byte()
+            });
+            if parent.kind() != "assignment" || !matches_right {
+                return;
+            }
+            let Some(left) = parent.child_by_field_name("left") else {
+                return;
+            };
+            match left.kind() {
+                "identifier" => {
+                    if let Some(object) = edge.extra_json.as_object_mut() {
+                        object.insert(
+                            "assigned_to".to_owned(),
+                            serde_json::Value::String(node_text(left, source).to_owned()),
+                        );
+                    }
+                }
+                "attribute" => {
+                    let Some(object) = left.child_by_field_name("object") else {
+                        return;
+                    };
+                    // `cls.<attr> = ...` in a classmethod seeds the same class
+                    // field as `self.<attr> = ...`; normalize to `self.`.
+                    if !matches!(node_text(object, source), "self" | "cls") {
+                        return;
+                    }
+                    let Some(attribute) = left.child_by_field_name("attribute") else {
+                        return;
+                    };
+                    if let Some(extra) = edge.extra_json.as_object_mut() {
+                        extra.insert(
+                            "assigned_self_attr".to_owned(),
+                            serde_json::Value::String(format!(
+                                "self.{}",
+                                node_text(attribute, source)
+                            )),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
     }
 }
 
@@ -402,8 +594,10 @@ fn emit_python_call(
     source: &[u8],
     rel_path: &str,
     callables: &Callables,
+    classes: &Callables,
     class_bases: &HashMap<String, Vec<String>>,
     var_types: &HashMap<(String, String), String>,
+    self_field_types: &SelfFieldTypes,
     class_path: Option<&str>,
     caller_qn: &str,
     edges: &mut Vec<Edge>,
@@ -419,6 +613,73 @@ fn emit_python_call(
         return;
     }
     let candidate_qns: Option<&Vec<String>> = callables.get(&name);
+    // Typed receivers: parameter/local annotations, `self.<field>` annotations,
+    // and the enclosing class with same-file MRO. Structural evidence always
+    // outranks name-only fallbacks, and an unresolved typed receiver is sent to
+    // the engine instead of being guessed.
+    if let Some(receiver_type) = typed_receiver(
+        receiver.as_deref(),
+        caller_qn,
+        class_path,
+        var_types,
+        self_field_types,
+    ) {
+        if let Some(target) = resolve_type_method(
+            rel_path,
+            &receiver_type,
+            &name,
+            callables,
+            class_bases,
+            caller_qn,
+        ) {
+            edges.push(call_edge(
+                caller_qn,
+                &target,
+                rel_path,
+                start_line(node),
+                &text,
+                receiver.as_deref(),
+                true,
+            ));
+            return;
+        }
+        let mut edge = call_edge(
+            caller_qn,
+            &text,
+            rel_path,
+            start_line(node),
+            &text,
+            receiver.as_deref(),
+            false,
+        );
+        if let Some(object) = edge.extra_json.as_object_mut() {
+            object.insert(
+                "receiver_type".to_owned(),
+                serde_json::Value::String(receiver_type),
+            );
+        }
+        edges.push(edge);
+        return;
+    }
+    // A `self.<field>` / `cls.<field>` receiver with no recorded field type
+    // gives no evidence: never guess a same-name method (the enclosing class
+    // or any other). Send a text edge to the engine instead. This is the
+    // dominant false-positive class for `self.client.m()` style calls.
+    if receiver
+        .as_deref()
+        .is_some_and(|value| value.starts_with("self.") || value.starts_with("cls."))
+    {
+        edges.push(call_edge(
+            caller_qn,
+            &text,
+            rel_path,
+            start_line(node),
+            &text,
+            receiver.as_deref(),
+            false,
+        ));
+        return;
+    }
     if receiver.as_deref() == Some("super()")
         && let Some(owner) = class_path
         && let Some(bases) = class_bases.get(owner)
@@ -444,32 +705,6 @@ fn emit_python_call(
             }
         }
     }
-    if matches!(receiver.as_deref(), Some("self") | Some("cls"))
-        && let Some(class_name) = caller_class_name(caller_qn)
-    {
-        let prefix = if name.starts_with("test_") {
-            "test"
-        } else {
-            "method"
-        };
-        let candidate = format!("{}::{}::{}.{}", rel_path, prefix, class_name, name);
-        if candidate != caller_qn
-            && callables
-                .get(&name)
-                .is_some_and(|qns| qns.iter().any(|qn| qn == &candidate))
-        {
-            edges.push(call_edge(
-                caller_qn,
-                &candidate,
-                rel_path,
-                start_line(node),
-                &text,
-                receiver.as_deref(),
-                true,
-            ));
-            return;
-        }
-    }
     // A bare call that matches a module-level function is that function even
     // when a method of the same name exists (very common: `def f()` beside
     // `def f(self)`), so functions outrank methods here.
@@ -492,7 +727,27 @@ fn emit_python_call(
             return;
         }
     }
-    let same_class = class_path
+    // Bare call to a class defined in this file is a constructor.
+    if receiver.is_none()
+        && let Some(qns) = classes.get(&name)
+        && qns.len() == 1
+        && qns[0] != caller_qn
+    {
+        edges.push(call_edge(
+            caller_qn,
+            &qns[0],
+            rel_path,
+            start_line(node),
+            &text,
+            receiver.as_deref(),
+            true,
+        ));
+        return;
+    }
+    let same_class = receiver
+        .is_none()
+        .then_some(class_path)
+        .flatten()
         .map(|owner| {
             let prefix = if name.starts_with("test_") {
                 "test"
@@ -517,7 +772,8 @@ fn emit_python_call(
         ));
         return;
     }
-    if let Some((_, tail)) = caller_qn.split_once("::")
+    if receiver.is_none()
+        && let Some((_, tail)) = caller_qn.split_once("::")
         && let Some((owner, _)) = tail.rsplit_once('.')
     {
         let prefix = if name.starts_with("test_") {
@@ -545,7 +801,14 @@ fn emit_python_call(
         let filtered: Vec<&String> = if receiver.is_none() {
             qns.iter().filter(|qn| !qn.contains("::method::")).collect()
         } else {
-            qns.iter().collect()
+            // An attribute access on an instance is never a nested function
+            // and never a builtin-container/lifecycle method (`.get`, `.close`
+            // resolve on dict/socket-like objects, not repo classes) when the
+            // receiver has no type evidence.
+            qns.iter()
+                .filter(|qn| qn.contains("::method::") || qn.contains("::test::"))
+                .filter(|_| !UNTYPED_ATTRIBUTE_BLOCKED.contains(&name.as_str()))
+                .collect()
         };
         if filtered.len() == 1 && filtered[0] != caller_qn {
             edges.push(call_edge(
@@ -586,11 +849,52 @@ fn emit_python_call(
     }
 }
 
-/// Owning class name for a method/test qualified name
-/// (`file::method::Class.method` -> `Class`).
-fn caller_class_name(caller_qn: &str) -> Option<&str> {
-    let (_, tail) = caller_qn
-        .split_once("::method::")
-        .or_else(|| caller_qn.split_once("::test::"))?;
-    tail.rsplit_once('.').map(|(owner, _)| owner)
+/// Receiver type from structural evidence only (annotations, constructor
+/// locals, `self.<field>` annotations, enclosing class).
+fn typed_receiver(
+    receiver: Option<&str>,
+    caller_qn: &str,
+    class_path: Option<&str>,
+    var_types: &HashMap<(String, String), String>,
+    self_field_types: &SelfFieldTypes,
+) -> Option<String> {
+    let receiver = receiver?;
+    if matches!(receiver, "self" | "cls") {
+        return class_path.map(str::to_owned);
+    }
+    if let Some((root, _)) = receiver.split_once('.')
+        && matches!(root, "self" | "cls")
+    {
+        let owner = class_path?;
+        return self_field_types
+            .get(&(owner.to_owned(), receiver.to_owned()))
+            .cloned();
+    }
+    var_types
+        .get(&(caller_qn.to_owned(), receiver.to_owned()))
+        .cloned()
+}
+
+/// Same-file method for a typed receiver, walking the declared base chain.
+fn resolve_type_method(
+    rel_path: &str,
+    class: &str,
+    name: &str,
+    callables: &Callables,
+    class_bases: &HashMap<String, Vec<String>>,
+    caller_qn: &str,
+) -> Option<String> {
+    let names = callables.get(name)?;
+    let classes: Vec<String> = std::iter::once(class.to_owned())
+        .chain(base_chain(class, class_bases))
+        .collect();
+    for candidate_class in classes {
+        for prefix in ["method", "test", "fn"] {
+            let qn = format!("{rel_path}::{prefix}::{candidate_class}.{name}");
+            if qn != caller_qn && names.iter().any(|existing| existing == &qn) {
+                return Some(qn);
+            }
+        }
+    }
+    None
 }

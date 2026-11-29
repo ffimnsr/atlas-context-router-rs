@@ -599,9 +599,9 @@ fn build_resolves_go_same_package_method_calls_by_receiver_type() {
         edges.iter().any(|edge| {
             edge.kind == EdgeKind::Calls
                 && edge.target_qn == "pkg/foo.go::method::Foo.B"
-                && edge.confidence_tier.as_deref() == Some("same_package")
+                && edge.confidence_tier.as_deref() == Some("go_method")
         }),
-        "expected same-package receiver-typed call to resolve into pkg/foo.go::method::Foo.B; edges: {edges:?}"
+        "expected typed receiver call to resolve into pkg/foo.go::method::Foo.B; edges: {edges:?}"
     );
 }
 
@@ -631,9 +631,9 @@ fn build_resolves_go_same_package_field_receiver_method_calls() {
         edges.iter().any(|edge| {
             edge.kind == EdgeKind::Calls
                 && edge.target_qn == "pkg/foo.go::method::Foo.B"
-                && edge.confidence_tier.as_deref() == Some("same_package")
+                && edge.confidence_tier.as_deref() == Some("go_method")
         }),
-        "expected same-package field receiver call to resolve into pkg/foo.go::method::Foo.B; edges: {edges:?}"
+        "expected typed field receiver call to resolve into pkg/foo.go::method::Foo.B; edges: {edges:?}"
     );
 }
 

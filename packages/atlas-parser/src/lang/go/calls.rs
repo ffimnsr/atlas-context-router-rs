@@ -29,6 +29,7 @@ pub(super) fn resolve_go_calls(
 ) -> Vec<Edge> {
     let mut functions: HashMap<String, String> = HashMap::new();
     let mut methods: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut method_qns: HashMap<(String, String), String> = HashMap::new();
     let mut return_types: HashMap<String, String> = HashMap::new();
     let struct_types = collect_struct_types(root, source, facts);
     for n in nodes {
@@ -37,11 +38,21 @@ pub(super) fn resolve_go_calls(
                 functions.insert(n.name.clone(), n.qualified_name.clone());
             }
             NodeKind::Method => {
-                if let Some(receiver_type) = method_receiver_from_qn(&n.qualified_name) {
+                if is_interface_method_node(n) {
+                    // Truth keys never target interface method declarations;
+                    // they only provide return types for typed chains.
+                } else if let Some(receiver_type) = method_receiver_from_qn(&n.qualified_name) {
                     methods
                         .entry(n.name.clone())
                         .or_default()
                         .push((receiver_type.to_owned(), n.qualified_name.clone()));
+                    // Duplicate method names across receiver types are common in
+                    // Go; attributing a body must key on (receiver, name) rather
+                    // than the bare name or the whole body is dropped.
+                    method_qns.insert(
+                        (receiver_type.to_owned(), n.name.clone()),
+                        n.qualified_name.clone(),
+                    );
                 }
             }
             _ => {}
@@ -63,6 +74,7 @@ pub(super) fn resolve_go_calls(
         rel_path,
         &functions,
         &methods,
+        &method_qns,
         &struct_types,
         &return_types,
         facts,
@@ -190,6 +202,7 @@ fn walk_go_calls<'a>(
     rel_path: &str,
     functions: &HashMap<String, String>,
     methods: &HashMap<String, Vec<(String, String)>>,
+    method_qns: &HashMap<(String, String), String>,
     struct_types: &HashMap<String, StructTypeInfo>,
     return_types: &HashMap<String, String>,
     facts: &GoSyntaxFacts,
@@ -200,20 +213,20 @@ fn walk_go_calls<'a>(
     if facts.functions.contains(&key) || facts.methods.contains(&key) {
         let pushed = if let Some(name_node) = node.child_by_field_name("name") {
             let name = node_text(name_node, source);
-            if let Some(qn) = functions.get(name).cloned().or_else(|| {
-                methods.get(name).and_then(|candidates| {
-                    if candidates.len() == 1 {
-                        Some(candidates[0].1.clone())
-                    } else {
-                        None
-                    }
-                })
-            }) {
-                let (receiver_name, receiver_type) = if facts.methods.contains(&key) {
-                    method_receiver(node, source)
-                } else {
-                    (None, String::new())
-                };
+            let is_method = facts.methods.contains(&key);
+            let (receiver_name, receiver_type) = if is_method {
+                method_receiver(node, source)
+            } else {
+                (None, String::new())
+            };
+            let callable_qn = if is_method {
+                method_qns
+                    .get(&(receiver_type.clone(), name.to_owned()))
+                    .cloned()
+            } else {
+                functions.get(name).cloned()
+            };
+            if let Some(qn) = callable_qn {
                 let mut local_types = node
                     .child_by_field_name("parameters")
                     .map(|parameters| collect_parameter_types(parameters, source))
@@ -243,6 +256,7 @@ fn walk_go_calls<'a>(
                 rel_path,
                 functions,
                 methods,
+                method_qns,
                 struct_types,
                 return_types,
                 facts,
@@ -267,15 +281,29 @@ fn walk_go_calls<'a>(
                 caller_scope,
             );
         }
-    } else if facts.calls.contains(&key)
+    } else if (facts.calls.contains(&key) || is_generic_instantiation_call(node))
         && let Some(caller_scope) = scope.last().cloned()
     {
-        // In Go, call_expression.function can be identifier or selector_expression.
-        let function = node.child_by_field_name("function");
-        let called = function
-            .and_then(|f| call_target(f, source, "selector_expression", "field", "operand"));
+        // In Go, call_expression.function can be identifier, selector_expression,
+        // or an index_expression for generic instantiation `f[T](...)`.
+        // tree-sitter-go parses some instantiation calls as a
+        // `type_conversion_expression` over a `generic_type`; unwrap that to
+        // the underlying callable too.
+        let function = node.child_by_field_name("function").or_else(|| {
+            node.child_by_field_name("type")
+                .filter(|type_node| type_node.kind() == "generic_type")
+                .and_then(|generic| generic.child_by_field_name("type"))
+        });
+        let callable = function.and_then(|function_node| {
+            if function_node.kind() == "index_expression" {
+                function_node.child_by_field_name("operand")
+            } else {
+                Some(function_node)
+            }
+        });
+        let called = callable.and_then(|target_node| callable_target(target_node, source));
         if let Some((text, name, receiver)) = called {
-            let receiver_type = function.and_then(|function_node| {
+            let receiver_type = callable.and_then(|function_node| {
                 selector_receiver_type(
                     function_node,
                     source,
@@ -308,6 +336,7 @@ fn walk_go_calls<'a>(
                     None,
                     true,
                 ));
+                record_assigned_name(edges, node, source);
             } else if !text.is_empty() {
                 edges.push(go_call_edge(
                     &caller_scope.qn,
@@ -319,6 +348,7 @@ fn walk_go_calls<'a>(
                     receiver_type.as_deref(),
                     false,
                 ));
+                record_assigned_name(edges, node, source);
             }
         }
     }
@@ -330,6 +360,7 @@ fn walk_go_calls<'a>(
             rel_path,
             functions,
             methods,
+            method_qns,
             struct_types,
             return_types,
             facts,
@@ -438,15 +469,94 @@ fn collect_parameter_types(parameter_list: TsNode<'_>, source: &[u8]) -> HashMap
         let Some(type_node) = child.child_by_field_name("type") else {
             continue;
         };
-        let type_name = normalize_receiver_type(node_text(type_node, source));
-        if type_name.is_empty() {
+        let receiver_type = normalize_receiver_type(node_text(type_node, source));
+        if receiver_type.is_empty() {
             continue;
         }
         for name in binding_identifiers(child, source) {
-            local_types.insert(name, type_name.clone());
+            local_types.insert(name, receiver_type.clone());
         }
     }
     local_types
+}
+
+fn is_interface_method_node(node: &Node) -> bool {
+    node.extra_json
+        .as_object()
+        .and_then(|extra| extra.get("interface_method"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+/// Callable reference for a call site: `selector_expression` for
+/// `recv.m`, `qualified_type` for package-qualified generic operands, and a
+/// bare identifier for generic functions.
+fn callable_target(node: TsNode<'_>, source: &[u8]) -> Option<(String, String, Option<String>)> {
+    match node.kind() {
+        "qualified_type" => {
+            let package = node.child_by_field_name("package")?;
+            let name = node.child_by_field_name("name")?;
+            let package_text = node_text(package, source);
+            let name_text = node_text(name, source);
+            Some((
+                format!("{package_text}.{name_text}"),
+                name_text.to_owned(),
+                Some(package_text.to_owned()),
+            ))
+        }
+        "type_identifier" | "identifier" => {
+            let text = node_text(node, source).to_owned();
+            Some((text.clone(), text, None))
+        }
+        _ => call_target(node, source, "selector_expression", "field", "operand"),
+    }
+}
+
+/// tree-sitter-go parses `f[T](args)` as a `type_conversion_expression` over a
+/// `generic_type` when the grammar cannot disambiguate. The engine later
+/// resolves the operand against functions and methods, so treating it as a
+/// call is safe: non-callable targets never resolve.
+fn is_generic_instantiation_call(node: TsNode<'_>) -> bool {
+    node.kind() == "type_conversion_expression"
+        && node
+            .child_by_field_name("type")
+            .is_some_and(|type_node| type_node.kind() == "generic_type")
+}
+
+/// Record `x := call()` / `x = call()` on the just-emitted call edge so the
+/// engine can propagate the resolved return type to later `x.m()` calls in
+/// the same function (cross-file constructors are invisible to the parser).
+fn record_assigned_name(edges: &mut [Edge], call: TsNode<'_>, source: &[u8]) {
+    let Some(edge) = edges.last_mut() else {
+        return;
+    };
+    let Some(list) = call.parent() else {
+        return;
+    };
+    if list.kind() != "expression_list" || list.named_child_count() != 1 {
+        return;
+    }
+    let Some(decl) = list.parent() else {
+        return;
+    };
+    let left = match decl.kind() {
+        "short_var_declaration" | "assignment_statement" => decl.child_by_field_name("left"),
+        "var_spec" => decl.child_by_field_name("name"),
+        _ => None,
+    };
+    let Some(left) = left else {
+        return;
+    };
+    let names = binding_identifiers(left, source);
+    if names.len() != 1 {
+        return;
+    }
+    if let Some(extra) = edge.extra_json.as_object_mut() {
+        extra.insert(
+            "assigned_to".to_owned(),
+            serde_json::Value::String(names[0].clone()),
+        );
+    }
 }
 
 fn record_local_types(

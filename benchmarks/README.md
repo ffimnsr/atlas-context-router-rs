@@ -242,6 +242,26 @@ orientation only):
 - OpenViking RAG: LOCOMO sample 80 QAs - F1 0.254, recall 0.592, accuracy
   2.4/4; FinanceBench 12 QAs - F1 0.224, recall 0.694, accuracy 2.5/4.
 
+Atlas final codegraph-bench B1 run (release binary, tests included, frozen
+`data-v1` keys; per-repo detail and residual buckets in
+[`docs/CODEGRAPH-RESIDUAL-LEDGER.md`](../docs/CODEGRAPH-RESIDUAL-LEDGER.md)):
+
+| repo | calls F1 | calls P | calls R | repo micro F1 |
+| --- | ---: | ---: | ---: | ---: |
+| requests | 0.9595 | 0.9540 | 0.9651 | 0.9653 |
+| django | 0.8382 | 0.8588 | 0.8185 | 0.8920 |
+| excalidraw | 0.8517 | 0.9449 | 0.7753 | 0.9394 |
+| gin | 0.9068 | 0.9085 | 0.9050 | 0.9068 |
+| client-go | 0.9183 | 0.9349 | 0.9024 | 0.9183 |
+| spring-petclinic | 0.9862 | 1.0000 | 0.9727 | 0.9814 |
+| guava | 0.9392 | 0.9531 | 0.9256 | 0.9439 |
+| pipeshub-py | 0.9213 | 0.9925 | 0.8596 | 0.9371 |
+| pipeshub-ts | 0.8762 | 0.9344 | 0.8248 | 0.9657 |
+
+Aggregate all-9 micro F1 0.9212 (P 0.9516, R 0.8927); calls-only micro F1
+0.8892. `[graph] reference_edges` is opt-in and off by default; see the
+ledger for the SCIP-reference residual evidence.
+
 ## Fairness rules
 
 Same rules as graphify's harness, kept so numbers stay auditable:

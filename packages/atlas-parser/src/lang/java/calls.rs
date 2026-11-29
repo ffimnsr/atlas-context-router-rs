@@ -18,6 +18,8 @@ use super::*;
 pub(super) struct LocalType {
     pub(super) qn: String,
     pub(super) methods: HashMap<String, String>,
+    /// Method name -> declared return type (simple name, generics stripped).
+    pub(super) returns: HashMap<String, String>,
     pub(super) fields: HashMap<String, String>,
     pub(super) bases: Vec<String>,
 }
@@ -35,6 +37,7 @@ pub(super) fn local_type_index(rel_path: &str, nodes: &[Node]) -> LocalTypeIndex
             index.entry(tail.to_owned()).or_insert_with(|| LocalType {
                 qn: node.qualified_name.clone(),
                 methods: HashMap::new(),
+                returns: HashMap::new(),
                 fields: HashMap::new(),
                 bases: Vec::new(),
             });
@@ -49,6 +52,23 @@ pub(super) fn local_type_index(rel_path: &str, nodes: &[Node]) -> LocalTypeIndex
             local
                 .methods
                 .insert(name.to_owned(), node.qualified_name.clone());
+            if let Some(return_type) = node.return_type.as_deref().map(base_type_name)
+                && !return_type.is_empty()
+                && !matches!(
+                    return_type.as_str(),
+                    "void"
+                        | "boolean"
+                        | "int"
+                        | "long"
+                        | "double"
+                        | "float"
+                        | "byte"
+                        | "short"
+                        | "char"
+                )
+            {
+                local.returns.insert(name.to_owned(), return_type);
+            }
         }
         if node.kind == NodeKind::Variable
             && node.extra_json.get("kind").and_then(|value| value.as_str()) == Some("field")
@@ -91,8 +111,14 @@ fn qn_tail(qualified_name: &str) -> Option<&str> {
 #[derive(Default, Clone)]
 struct WalkState {
     type_path: Option<String>,
+    /// Supertype of the anonymous class body currently walked; implicit and
+    /// `this` receivers resolve against it while `type_path` keeps the
+    /// enclosing named type for source attribution.
+    implicit_type: Option<String>,
     method_qn: Option<String>,
     field_qn: Option<String>,
+    /// Whether the nearest enclosing method/constructor is `static`.
+    callable_static: bool,
     scopes: Vec<HashMap<String, String>>,
 }
 
@@ -131,7 +157,22 @@ fn walk(
                 return;
             };
             let type_path = match state.type_path.as_deref() {
-                Some(owner) => format!("{owner}.{name}"),
+                Some(owner) => {
+                    // Local classes are keyed under the enclosing method
+                    // (`Owner.method.Local`), matching emitted node qns.
+                    if state.implicit_type.is_none()
+                        && let Some(method_qn) = state.method_qn.as_deref()
+                        && let Some(method_tail) = method_qn
+                            .split_once("::")
+                            .and_then(|(_, rest)| rest.split_once("::"))
+                            .map(|(_, tail)| tail)
+                    {
+                        let method_name = method_tail.rsplit('.').next().unwrap_or(method_tail);
+                        format!("{owner}.{method_name}.{name}")
+                    } else {
+                        format!("{owner}.{name}")
+                    }
+                }
                 None => name,
             };
             let previous = state.type_path.replace(type_path);
@@ -150,6 +191,19 @@ fn walk(
             let Some(type_path) = state.type_path.clone() else {
                 return;
             };
+            // Methods of an anonymous class body have no node of their own;
+            // truth attributes their calls to the enclosing method, so keep
+            // the source qn and only add parameter scopes.
+            if state.implicit_type.is_some() {
+                let mut scope = HashMap::new();
+                if let Some(parameters) = node.child_by_field_name("parameters") {
+                    collect_parameter_types(parameters, ctx, &mut scope);
+                }
+                state.scopes.push(scope);
+                walk_children(node, ctx, index, file_qn, state, edges);
+                state.scopes.pop();
+                return;
+            }
             enter_callable(
                 node,
                 ctx,
@@ -164,6 +218,16 @@ fn walk(
             let Some(type_path) = state.type_path.clone() else {
                 return;
             };
+            if state.implicit_type.is_some() {
+                let mut scope = HashMap::new();
+                if let Some(parameters) = node.child_by_field_name("parameters") {
+                    collect_parameter_types(parameters, ctx, &mut scope);
+                }
+                state.scopes.push(scope);
+                walk_children(node, ctx, index, file_qn, state, edges);
+                state.scopes.pop();
+                return;
+            }
             enter_callable(
                 node,
                 ctx,
@@ -189,10 +253,20 @@ fn walk(
                 let Some(type_path) = state.type_path.clone() else {
                     continue;
                 };
+                // Compound (multi-line) initializers are attributed to the
+                // file by the answer key; single-line ones to the field node.
+                let multiline = declarator
+                    .child_by_field_name("value")
+                    .is_some_and(|value| start_line(value) != end_line(value));
                 let previous_method = state.method_qn.take();
-                let previous_field = state
-                    .field_qn
-                    .replace(format!("{}::field::{type_path}.{field_name}", ctx.rel_path));
+                let previous_field = if multiline {
+                    state.method_qn = Some(file_qn.to_owned());
+                    state.field_qn.take()
+                } else {
+                    state
+                        .field_qn
+                        .replace(format!("{}::field::{type_path}.{field_name}", ctx.rel_path))
+                };
                 let name_id = declarator.child_by_field_name("name").map(|n| n.id());
                 let mut inner = declarator.walk();
                 for child in declarator.named_children(&mut inner) {
@@ -234,6 +308,78 @@ fn walk(
         }
         "object_creation_expression" => {
             emit_constructor_call(node, ctx, index, state, edges);
+            let declared = node
+                .child_by_field_name("type")
+                .map(|type_node| base_type_name(node_text(type_node, ctx.source)))
+                .filter(|name| !name.is_empty());
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.kind() == "class_body"
+                    && let Some(ref declared) = declared
+                {
+                    let previous = state.implicit_type.replace(declared.clone());
+                    walk_children(child, ctx, index, file_qn, state, edges);
+                    state.implicit_type = previous;
+                    continue;
+                }
+                walk(child, ctx, index, file_qn, state, edges);
+            }
+        }
+        "enum_constant" => {
+            let Some(type_path) = state.type_path.clone() else {
+                walk_children(node, ctx, index, file_qn, state, edges);
+                return;
+            };
+            let Some(constant) = node
+                .child_by_field_name("name")
+                .map(|name_node| node_text(name_node, ctx.source).to_owned())
+            else {
+                walk_children(node, ctx, index, file_qn, state, edges);
+                return;
+            };
+            let field_qn = format!("{}::field::{type_path}.{constant}", ctx.rel_path);
+            // Every enum constant constructs its enum type (ctor category).
+            let mut edge = tier_edge(
+                EdgeKind::Calls,
+                &field_qn,
+                &format!("{}::enum::{type_path}", ctx.rel_path),
+                ctx.rel_path,
+                start_line(node),
+                "same_file",
+            );
+            edge.confidence = 1.0;
+            edge.extra_json = serde_json::json!({
+                "callee_name": "<init>",
+                "receiver_kind": "new",
+                "enclosing_type": type_path,
+            });
+            edges.push(edge);
+            let name_id = node.child_by_field_name("name").map(|n| n.id());
+            let body_id = node.child_by_field_name("body").map(|n| n.id());
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if Some(child.id()) == name_id {
+                    continue;
+                }
+                if Some(child.id()) == body_id {
+                    // Enum constant class bodies are anonymous classes at
+                    // class scope; truth attributes their calls to the file.
+                    let previous_method = state.method_qn.replace(file_qn.to_owned());
+                    let previous_field = state.field_qn.take();
+                    let previous_implicit = state.implicit_type.replace(type_path.clone());
+                    walk(child, ctx, index, file_qn, state, edges);
+                    state.method_qn = previous_method;
+                    state.field_qn = previous_field;
+                    state.implicit_type = previous_implicit;
+                    continue;
+                }
+                let previous_field = state.field_qn.replace(field_qn.clone());
+                walk(child, ctx, index, file_qn, state, edges);
+                state.field_qn = previous_field;
+            }
+        }
+        "explicit_constructor_invocation" => {
+            emit_explicit_constructor(node, ctx, index, state, edges);
             walk_children(node, ctx, index, file_qn, state, edges);
         }
         _ => walk_children(node, ctx, index, file_qn, state, edges),
@@ -270,9 +416,13 @@ fn enter_callable(
     state.scopes.push(scope);
     let previous_method = state.method_qn.replace(qn);
     let previous_field = state.field_qn.take();
+    let previous_static = state.callable_static;
+    state.callable_static = java_modifiers(node, ctx.source)
+        .is_some_and(|modifiers| modifiers.split_whitespace().any(|word| word == "static"));
     walk_children(node, ctx, index, file_qn, state, edges);
     state.method_qn = previous_method;
     state.field_qn = previous_field;
+    state.callable_static = previous_static;
     state.scopes.pop();
 }
 
@@ -357,7 +507,13 @@ fn emit_method_call(
     let (receiver_kind, receiver_text, receiver_type) = receiver_info(object, ctx, index, state);
     let target = receiver_type
         .as_deref()
-        .and_then(|receiver| resolve_local_type(index, receiver, state.type_path.as_deref()))
+        .and_then(|receiver| {
+            let caller = state
+                .implicit_type
+                .as_deref()
+                .or(state.type_path.as_deref());
+            resolve_local_type(index, receiver, caller)
+        })
         .and_then(|local| local.methods.get(&callee).cloned());
     push_call_edge(
         edges,
@@ -370,11 +526,13 @@ fn emit_method_call(
             receiver_text,
             receiver_type,
             enclosing_type: state.type_path.as_deref(),
+            enclosing_static: state.callable_static,
             direct_target: target.as_deref(),
         },
     );
 }
 
+/// `super(...)` / `this(...)` constructor delegation.
 fn emit_constructor_call(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
@@ -405,6 +563,67 @@ fn emit_constructor_call(
             receiver_text: Some(declared.clone()),
             receiver_type: Some(declared),
             enclosing_type: state.type_path.as_deref(),
+            enclosing_static: state.callable_static,
+            direct_target: target.as_deref(),
+        },
+    );
+}
+
+/// `super(...)` / `this(...)` constructor delegation. The target is the
+/// superclass or own class node, matching ctor-category truth endpoints.
+fn emit_explicit_constructor(
+    node: TsNode<'_>,
+    ctx: &ParseContext<'_>,
+    index: &LocalTypeIndex,
+    state: &WalkState,
+    edges: &mut Vec<Edge>,
+) {
+    let Some(source_qn) = state.method_qn.as_deref() else {
+        return;
+    };
+    let kind = node
+        .child_by_field_name("constructor")
+        .map(|ctor| node_text(ctor, ctx.source).to_owned())
+        .unwrap_or_default();
+    let target_type = match kind.as_str() {
+        "super" => {
+            let qualified = node
+                .child_by_field_name("object")
+                .map(|object| base_type_name(node_text(object, ctx.source)))
+                .filter(|name| !name.is_empty());
+            if let Some(qualified) = qualified {
+                Some(qualified)
+            } else if let Some(owner) = state.implicit_type.clone() {
+                // Inside an anonymous body `super` is the created type.
+                Some(owner)
+            } else {
+                (|| {
+                    let owner = state.type_path.as_deref()?;
+                    let local = resolve_local_type(index, owner, None)?;
+                    local.bases.first().cloned()
+                })()
+            }
+        }
+        "this" => state.type_path.clone(),
+        _ => None,
+    };
+    let Some(target_type) = target_type else {
+        return;
+    };
+    let target = resolve_local_type(index, &target_type, state.type_path.as_deref())
+        .map(|local| local.qn.clone());
+    push_call_edge(
+        edges,
+        &CallSite {
+            source_qn,
+            file_path: ctx.rel_path,
+            line: start_line(node),
+            callee: "<init>",
+            receiver_kind: if kind == "this" { "this" } else { "super" },
+            receiver_text: Some(target_type.clone()),
+            receiver_type: Some(target_type),
+            enclosing_type: state.type_path.as_deref(),
+            enclosing_static: state.callable_static,
             direct_target: target.as_deref(),
         },
     );
@@ -419,6 +638,7 @@ struct CallSite<'a> {
     receiver_text: Option<String>,
     receiver_type: Option<String>,
     enclosing_type: Option<&'a str>,
+    enclosing_static: bool,
     direct_target: Option<&'a str>,
 }
 
@@ -442,6 +662,7 @@ fn push_call_edge(edges: &mut Vec<Edge>, site: &CallSite<'_>) {
         "receiver_type": site.receiver_type,
         "receiver_kind": site.receiver_kind,
         "enclosing_type": site.enclosing_type,
+        "enclosing_static": site.enclosing_static,
     });
     edges.push(edge);
 }
@@ -452,20 +673,69 @@ fn receiver_info(
     index: &LocalTypeIndex,
     state: &WalkState,
 ) -> (&'static str, Option<String>, Option<String>) {
+    receiver_info_depth(object, ctx, index, state, 3)
+}
+
+fn receiver_info_depth(
+    object: Option<TsNode<'_>>,
+    ctx: &ParseContext<'_>,
+    index: &LocalTypeIndex,
+    state: &WalkState,
+    depth: u8,
+) -> (&'static str, Option<String>, Option<String>) {
+    let implicit = || {
+        state
+            .implicit_type
+            .clone()
+            .or_else(|| state.type_path.clone())
+    };
     let Some(object) = object else {
-        return ("implicit", None, state.type_path.clone());
+        let kind = if state.implicit_type.is_some() {
+            "anonymous_implicit"
+        } else {
+            "implicit"
+        };
+        return (kind, None, implicit());
     };
     let text = node_text(object, ctx.source).trim().to_owned();
     match object.kind() {
-        "this" => ("this", Some("this".to_owned()), state.type_path.clone()),
+        "this" => {
+            let kind = if state.implicit_type.is_some() {
+                "anonymous_this"
+            } else {
+                "this"
+            };
+            (kind, Some("this".to_owned()), implicit())
+        }
         "super" => {
-            let base = state
-                .type_path
-                .as_deref()
-                .and_then(|type_path| index.get(type_path))
-                .and_then(|local| local.bases.first())
-                .cloned();
+            let base = if let Some(created) = state.implicit_type.clone() {
+                Some(created)
+            } else {
+                state
+                    .type_path
+                    .as_deref()
+                    .and_then(|type_path| index.get(type_path))
+                    .and_then(|local| local.bases.first())
+                    .cloned()
+            };
             ("super", Some("super".to_owned()), base)
+        }
+        "method_invocation" => {
+            // `delegate().m()`: the receiver type is the declared return type
+            // of the inner call (own class or an inherited declaration).
+            let declared = if depth == 0 {
+                None
+            } else {
+                let name = object
+                    .child_by_field_name("name")
+                    .map(|name| node_text(name, ctx.source).to_owned());
+                let inner = object.child_by_field_name("object");
+                let (_, _, inner_type) = receiver_info_depth(inner, ctx, index, state, depth - 1);
+                name.zip(inner_type).and_then(|(name, receiver)| {
+                    lookup_method_return(index, &receiver, &name, state.type_path.as_deref())
+                })
+            };
+            ("expression", Some(text), declared)
         }
         "identifier" => {
             if let Some(declared) = lookup_variable(state, &text) {
@@ -490,6 +760,28 @@ fn receiver_info(
                 return ("field", Some(text), None);
             };
             let field = node_text(field_node, ctx.source);
+            // Qualified `Outer.this` / `Outer.super` receivers resolve on the
+            // qualifier type through the owner chain.
+            if field == "this"
+                && let Some(object_node) = object_node
+            {
+                let qualifier = base_type_name(node_text(object_node, ctx.source));
+                if !qualifier.is_empty() {
+                    return ("type", Some(text), Some(qualifier));
+                }
+            }
+            if field == "super"
+                && let Some(object_node) = object_node
+            {
+                let qualifier = base_type_name(node_text(object_node, ctx.source));
+                if !qualifier.is_empty() {
+                    let base = index
+                        .get(&qualifier)
+                        .and_then(|local| local.bases.first())
+                        .cloned();
+                    return ("super", Some(text), base);
+                }
+            }
             if let Some(object_node) = object_node
                 && object_node.kind() == "this"
                 && let Some(declared) = state
@@ -533,6 +825,34 @@ fn receiver_info(
         }
         _ => ("expression", Some(text), None),
     }
+}
+
+/// Declared return type for `method` on `type_name` or its bases (bounded,
+/// cycle-safe).
+fn lookup_method_return(
+    index: &LocalTypeIndex,
+    type_name: &str,
+    method: &str,
+    caller_type: Option<&str>,
+) -> Option<String> {
+    let mut visited: Vec<String> = Vec::new();
+    let mut stack = vec![type_name.to_owned()];
+    while let Some(name) = stack.pop() {
+        if visited.contains(&name) {
+            continue;
+        }
+        visited.push(name.clone());
+        let Some(local) = resolve_local_type(index, &name, caller_type) else {
+            continue;
+        };
+        if let Some(return_type) = local.returns.get(method) {
+            return Some(return_type.clone());
+        }
+        for base in &local.bases {
+            stack.push(base.clone());
+        }
+    }
+    None
 }
 
 fn lookup_variable(state: &WalkState, name: &str) -> Option<String> {

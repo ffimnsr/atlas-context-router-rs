@@ -62,6 +62,8 @@ pub use template::ConfigTemplateProfile;
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
+    pub graph: GraphConfig,
+    #[serde(default)]
     pub build: BuildConfig,
     #[serde(default)]
     pub search: SearchConfig,
@@ -89,6 +91,32 @@ pub struct Config {
     pub hooks: HooksConfig,
     #[serde(default)]
     pub maintenance: MaintenanceConfig,
+}
+
+/// `[graph]` extraction semantics.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphConfig {
+    /// Emit `type_reference` call edges for type/annotation references.
+    /// Opt-in: the pass is deterministic but its source-level selection does
+    /// not match the SCIP-derived reference set closely enough for default-on
+    /// use (see docs/architecture.md residual notes).
+    #[serde(default = "default_reference_edges")]
+    pub reference_edges: bool,
+}
+
+impl Default for GraphConfig {
+    fn default() -> Self {
+        Self {
+            reference_edges: default_reference_edges(),
+        }
+    }
+}
+
+/// Opt-in: source-level annotation scanning does not reproduce the SCIP
+/// reference selection used by the frozen answer keys (measured precision
+/// 9-13% on excalidraw), so the pass is available but off by default.
+fn default_reference_edges() -> bool {
+    false
 }
 
 /// `[overview]` external-analysis handoff configuration (ICM-G9).

@@ -15,6 +15,7 @@ pub mod php;
 pub mod python;
 pub mod python_calls;
 pub mod python_imports;
+pub mod python_types;
 pub(crate) mod rationale;
 pub mod ruby;
 pub mod rust;

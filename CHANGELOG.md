@@ -8,6 +8,9 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 
 ### Features
 
+- raise code-graph benchmark accuracy across all nine frozen B1 subjects: all-9 micro F1 0.9212 (calls-only 0.8892) via Go/Python/Java/TS typed-receiver resolution, class-property and object-member nodes, enum/local-class nodes, `<constructor>` endpoints, import re-export fixes, and precision-first weak-edge removal; see `docs/CODEGRAPH-RESIDUAL-LEDGER.md` for the residual buckets (truth-noise, SCIP reference semantics, dynamic dispatch)
+- add opt-in `[graph] reference_edges` with tier `type_reference` for deterministic type/annotation references; off by default because source-level reference selection does not match SCIP answer-key selection closely enough
+
 - add `ask_graph` MCP tool and `atlas ask` CLI surface: deterministic lexical question scoring plus BFS/DFS traversal, seed evidence, ambiguity refusal (exit 3), and no-match exit 4; `query_graph` keeps its exact-symbol contract
 - expose edge provenance (`extracted`/`inferred`/`ambiguous`) and folded `also_seen` evidence on `symbol_neighbors`, `trace_calls`, `ask_graph`, `list_graph_stats`, and `atlas status`; duplicate edge rows now fold into one winner at the end of build/update
 - rank equal-length trace routes by weakest-hop provenance and import-hub penalty, and report `path_confidence`, routes considered, and a direction retry hint

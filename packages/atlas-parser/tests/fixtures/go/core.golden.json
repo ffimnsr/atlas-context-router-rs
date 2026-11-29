@@ -40,6 +40,84 @@
     },
     {
       "id": 0,
+      "kind": "import",
+      "name": "fmt",
+      "qualified_name": "fixtures/go/core.go::import::fmt",
+      "file_path": "fixtures/go/core.go",
+      "line_start": 4,
+      "line_end": 4,
+      "language": "go",
+      "parent_name": "fixtures/go/core.go::package::sample",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": {
+        "source": "fmt",
+        "bindings": [
+          {
+            "local": "fmt",
+            "imported": "fmt",
+            "kind": "package"
+          }
+        ]
+      }
+    },
+    {
+      "id": 0,
+      "kind": "import",
+      "name": "strings",
+      "qualified_name": "fixtures/go/core.go::import::strings",
+      "file_path": "fixtures/go/core.go",
+      "line_start": 5,
+      "line_end": 5,
+      "language": "go",
+      "parent_name": "fixtures/go/core.go::package::sample",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": {
+        "source": "strings",
+        "bindings": [
+          {
+            "local": "alias",
+            "imported": "strings",
+            "kind": "package"
+          }
+        ]
+      }
+    },
+    {
+      "id": 0,
+      "kind": "import",
+      "name": "testing",
+      "qualified_name": "fixtures/go/core.go::import::testing",
+      "file_path": "fixtures/go/core.go",
+      "line_start": 6,
+      "line_end": 6,
+      "language": "go",
+      "parent_name": "fixtures/go/core.go::package::sample",
+      "params": null,
+      "return_type": null,
+      "modifiers": null,
+      "is_test": false,
+      "file_hash": "fixture-hash",
+      "extra_json": {
+        "source": "testing",
+        "bindings": [
+          {
+            "local": "testing",
+            "imported": "testing",
+            "kind": "package"
+          }
+        ]
+      }
+    },
+    {
+      "id": 0,
       "kind": "struct",
       "name": "Greeter",
       "qualified_name": "fixtures/go/core.go::struct::Greeter",
@@ -135,6 +213,39 @@
       "target_qn": "fixtures/go/core.go::package::sample",
       "file_path": "fixtures/go/core.go",
       "line": 1,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "imports",
+      "source_qn": "fixtures/go/core.go::package::sample",
+      "target_qn": "fixtures/go/core.go::import::fmt",
+      "file_path": "fixtures/go/core.go",
+      "line": 4,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "imports",
+      "source_qn": "fixtures/go/core.go::package::sample",
+      "target_qn": "fixtures/go/core.go::import::strings",
+      "file_path": "fixtures/go/core.go",
+      "line": 5,
+      "confidence": 1.0,
+      "confidence_tier": "definite",
+      "extra_json": null
+    },
+    {
+      "id": 0,
+      "kind": "imports",
+      "source_qn": "fixtures/go/core.go::package::sample",
+      "target_qn": "fixtures/go/core.go::import::testing",
+      "file_path": "fixtures/go/core.go",
+      "line": 6,
       "confidence": 1.0,
       "confidence_tier": "definite",
       "extra_json": null

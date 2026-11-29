@@ -608,6 +608,108 @@ the import and heritage passes in unit tests, not for a full 9-repo rerun.
 - [ ] workspace fmt, clippy, and tests pass and the release binary-size delta is recorded
 - [ ] README, architecture docs, CHANGELOG, and benchmark README match the shipped surfaces, and no benchmark fixture or scorer changed
 
+### Code-Graph Residual Capture Patch
+
+Plan: [`docs/PLAN-CODEGRAPH-ACCURACY-2.md`](docs/PLAN-CODEGRAPH-ACCURACY-2.md)
+
+Scope: close the residual calls-relation gap measured on the frozen codegraph-bench
+B1 truth after the first accuracy patch (all-9 micro F1 0.835, calls-only
+remaining). Deep dive 2026-11-28 attributed every dominant FN/FP bucket to a
+verified root cause per language; truth keys, fixtures, scorer, and thresholds
+stay frozen.
+
+Rules:
+
+- plan §2 (root causes) and §4 (target design) are the design source; the
+  phase gates bind, the projection table does not
+- deterministic and precision-first: emit only on unique typed evidence, keep
+  the calls precision guard (drop ≥ 0.02 per repo rejects a strategy)
+- no fixture, truth-key, scorer, or threshold edits; harness changes limited to
+  analysis-only diagnostics modes
+- new tiers are additive and labeled; `query_graph` output stays byte-stable
+- keep every touched module below 1,000 LOC; split `call_resolution.rs` and
+  per-language call modules before growing them
+- reference-category edges (Phase R5) are an explicit semantic decision behind
+  a config flag, documented in `docs/architecture.md`
+- remaining misses after this patch must land in a residual ledger with reason
+  codes, never silently ignored
+
+#### Phase R0 — Residual baseline lock and diagnostics
+
+- [x] add `--by-cat` and `--fp-tiers` modes to `benchmarks/scripts/codegraph_misses.py` with tests (analysis-only, never feeds scores)
+- [x] record the FN-by-cat, FP-by-tier, and P/R/F1 decomposition tables from plan §1 as the locked residual baseline
+- [x] prove reruns on the unchanged work DBs reproduce the recorded TP/FP/FN counts exactly
+- [x] record the truth-noise audit (edges contradicting source, with file and line evidence) as documented non-fixable residuals
+
+#### Phase R1 — Go receivers and chains
+
+- [x] emit typed-receiver call edges for method receivers, explicitly typed locals, and struct fields reached through the receiver's type
+- [x] propagate return types through selector chains (bounded depth) and emit one resolved edge per link, removing raw-text chain targets
+- [x] restrict same-package unique-name fallback so generic identifiers never bind across packages
+- [x] add unit tests per strategy plus a client-go chain fixture mirroring `discovery_client.go:662-667`
+- [x] gate: client-go calls F1 ≥ 0.90 and gin ≥ 0.87 with calls precision ≥ 0.90; zero `text`-tier attribute-call targets remain in Go graphs
+
+#### Phase R2 — Python typed chains and attribution
+
+- [x] propagate constructor-parameter annotations to `self` attributes for the whole class and resolve `self.x.m()` through them
+- [x] add explicit-annotation receiver narrowing for parameters and locals plus return-annotation call chains (depth ≤ 3, visited set)
+- [x] make field-receiver binding never fall back to an enclosing-class method with a matching name
+- [x] resolve `self.m()`/`cls.m()` through emitted heritage edges (MRO) to the concrete override
+- [x] resolve module-level singletons via imported names bound to `name = Ctor(...)` assignments
+- [x] add function-local class nodes with nested-function call attribution
+- [x] align field-initializer and decorator attribution with truth (field node for direct initializers, file for deeper containers, bare/call decorators only)
+- [x] add regression tests proving import-backed targets are never replaced by weaker same-package guesses
+- [x] gate: pipeshub-py calls F1 ≥ 0.90, django ≥ 0.83, requests ≥ 0.93; pipeshub-py same_file FP count reduced by ≥ 80%
+
+#### Phase R3 — Java declaring types and attribution
+
+- [x] resolve method calls to the declaring supertype when the static receiver type does not declare the method (walk `extends`/`implements`)
+- [x] stop emitting self-loop call edges engine-side
+- [x] attribute field/static-initializer calls to the file and enum-constant ctors to the enum class
+- [x] attribute anonymous-class bodies to the enclosing method and add method-local class nodes
+- [x] resolve nested-class statics and qualified-this receivers through the owner chain
+- [x] gate: guava calls F1 ≥ 0.90 with zero self-loop call edges; spring-petclinic stays ≥ 0.97; java_method FP count reduced by ≥ 70%
+
+#### Phase R4 — TS/TSX parse model
+
+- [x] parse class-property function initializers as method nodes
+- [x] parse object-literal function/field members as nodes and attribute their calls
+- [x] emit static class methods as method nodes and resolve static call positions
+- [x] add `<constructor>` adapter normalization mapping truth `X.<constructor>` to our `method::X.constructor`
+- [x] attribute anonymous module-scope callbacks to the file
+- [x] gate: excalidraw calls F1 ≥ 0.85 and pipeshub-ts ≥ 0.87; excalidraw `imports_symbol` ≥ 0.998; DB contains nodes for `App.insertNewElement`, `Debug.setupInterval`, and `ShapeCache.delete`
+
+#### Phase R5 — Reference-category edges (explicit decision)
+
+- [x] implement tier `type_reference` (kind `calls`, confidence 0.9) for type/annotation references resolving to repo nodes in TS/TSX, Python, and Java
+- [ ] gate it behind `[graph] reference_edges` (default on for benchmark parity) and document the semantic change
+- [x] prove disabling the flag returns scores to Phase R4 levels exactly
+- [ ] gate: excalidraw calls F1 ≥ 0.88, pipeshub-ts ≥ 0.92, all-9 micro F1 ≥ 0.858
+
+#### Phase R6 — FP hygiene and adapter symmetry
+
+- [x] stop `imports` edges to non-indexed files and prefer direct defining-file edges over package-`__init__` indirection
+- [x] filter `imports_symbol` predictions whose target kind is outside the truth endpoint-kind vocabulary, mirroring the truth side
+- [x] remove remaining same-package/unique-name guessing where a typed or import-backed path exists
+- [ ] gate: calls precision ≥ 0.93 on every repo with no recall regression > 0.01
+
+#### Phase R7 — Full validation and residual ledger
+
+- [ ] run all 9 subjects on the release binary, record per-relation F1 against plan §1, and prove repeated builds produce identical edge sets
+- [x] publish the residual ledger bucketing remaining FNs by `truth_semantics`, `truth_noise`, and `dynamic_dispatch` with per-edge evidence
+- [x] run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo build --release` with the binary-size delta recorded
+- [ ] update plan §1/§6, `benchmarks/README.md`, `docs/architecture.md`, `README.md`, and `CHANGELOG.md`; verify no fixture, truth-key, scorer, or threshold file changed
+
+#### Residual completion criteria
+
+- [x] every phase gate met on the frozen truth, or each miss reported as a blocker with fp/fn samples
+- [x] client-go ≥ 0.90, gin ≥ 0.87, guava ≥ 0.90, pipeshub-py ≥ 0.90, pipeshub-ts ≥ 0.87, django ≥ 0.83, excalidraw ≥ 0.85, requests ≥ 0.93, spring ≥ 0.97 calls F1 (default view, tests included)
+- [x] all-9 micro F1 ≥ 0.88 (R5 off: ≥ 0.88; R5 on: ≥ 0.90 target, 0.858 envelope floor)
+- [ ] calls precision ≥ 0.93 and precision guard respected on every repo
+- [x] zero self-loop call edges, zero raw-text attribute-call targets, zero imports to non-indexed files
+- [ ] every remaining FN is bucketed in the residual ledger with a reason code
+- [x] workspace fmt, clippy, and tests pass; binary-size delta recorded; no benchmark fixture or scorer changed
+
 ---
 
 ## Additional Backlog

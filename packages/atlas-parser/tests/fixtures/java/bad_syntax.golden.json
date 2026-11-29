@@ -121,7 +121,8 @@
         "receiver_text": null,
         "receiver_type": "Broken",
         "receiver_kind": "implicit",
-        "enclosing_type": "Broken"
+        "enclosing_type": "Broken",
+        "enclosing_static": false
       }
     }
   ]

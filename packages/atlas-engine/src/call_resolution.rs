@@ -3,9 +3,10 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Result;
 use atlas_core::{Edge, Node, NodeKind};
 use atlas_repo::RepoRegistry;
-use atlas_store_sqlite::Store;
+use atlas_store_sqlite::{NodeListFilter, Store};
 use camino::Utf8Path;
 
+use crate::go_calls::GoChainResolver;
 use crate::import_files::{
     ResolverConfig, follow_js_ts_reexports, follow_python_reexports, load_resolver_config,
     resolve_import_files,
@@ -15,9 +16,11 @@ use crate::package_resolution::{
     CallMeta, ImportBinding, SamePackageContext, cached_owner_id, call_meta, callable_candidates,
     collect_import_bindings, node_repo_id, resolve_same_package_target, unique_node,
 };
+use crate::python_typed_calls::{PythonChainState, PythonTypedResolver};
 use crate::reachability::{
     ReachabilityGuard, ReachabilityResult, ReachabilityStatus, ReachabilitySummary,
 };
+use crate::ts_calls::TsTypedResolver;
 
 /// Result of one call-target reconcile run.
 pub struct ReconcileSummary {
@@ -51,6 +54,45 @@ pub fn reconcile_call_targets(
     } else {
         None
     };
+    let go_resolver = if file_paths.iter().any(|path| path.ends_with(".go")) {
+        match GoChainResolver::build(store, source_repo_id) {
+            Ok(resolver) => Some(resolver),
+            Err(error) => {
+                tracing::warn!(%error, "go call index build failed; selector chains stay unresolved");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let python_resolver = if file_paths.iter().any(|path| path.ends_with(".py")) {
+        match PythonTypedResolver::build(store, source_repo_id) {
+            Ok(resolver) => Some(resolver),
+            Err(error) => {
+                tracing::warn!(%error, "python call index build failed; typed receivers stay unresolved");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let ts_resolver = if file_paths.iter().any(|path| {
+        matches!(
+            Utf8Path::new(path).extension(),
+            Some("ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs")
+        )
+    }) {
+        match TsTypedResolver::build(store, source_repo_id) {
+            Ok(resolver) => resolver,
+            Err(error) => {
+                tracing::warn!(%error, "ts type index build failed; typed receivers stay unresolved");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     // Build the reachability guard once per run from persisted store state.
     // Only owners of changed files are indexed, so incremental update skips
@@ -65,6 +107,28 @@ pub fn reconcile_call_targets(
         .collect();
     if let Err(error) = guard.prepare(store, source_repo_id, owners, &config.reachability) {
         tracing::warn!(%error, "reachability guard preparation failed; weak edges stay unknown");
+    }
+
+    // Python class-field types assigned in one file type receivers in another
+    // file; seed them from every indexed Python file before the per-file loop
+    // so file order and incremental updates cannot drop the evidence.
+    let mut python_state = PythonChainState::default();
+    if let Some(resolver) = &python_resolver {
+        for path in python_file_paths(store, source_repo_id)? {
+            let nodes = store.nodes_by_file_for_repo(source_repo_id, &path)?;
+            if nodes.is_empty() {
+                continue;
+            }
+            let edges = store.edges_by_file_for_repo(source_repo_id, &path)?;
+            resolver.seed_class_fields(
+                &path,
+                &edges,
+                &nodes,
+                &config,
+                repo_root,
+                &mut python_state,
+            );
+        }
     }
 
     for path in file_paths {
@@ -89,6 +153,28 @@ pub fn reconcile_call_targets(
         let import_bindings = collect_import_bindings(&nodes);
         let mut edges: Vec<Edge> = store.edges_by_file_for_repo(source_repo_id, path)?;
         let mut changed = false;
+        if path.ends_with(".go")
+            && let Some(resolver) = &go_resolver
+            && resolver.resolve_file(path, &mut edges, &nodes)
+        {
+            changed = true;
+        }
+        if path.ends_with(".py")
+            && let Some(resolver) = &python_resolver
+            && resolver.resolve_typed_receivers(path, &mut edges, &nodes, &config, repo_root)
+        {
+            changed = true;
+        }
+        // Truth keys never contain self-edges (verified on the frozen keys).
+        // A call an instance makes to itself is not a scored relation; drop it
+        // before the weak-resolution loop can persist it again.
+        let before_self = edges.len();
+        edges.retain(|edge| {
+            !(edge.kind == atlas_core::EdgeKind::Calls && edge.target_qn == edge.source_qn)
+        });
+        if edges.len() != before_self {
+            changed = true;
+        }
         let current_owner = cached_owner_id(store, source_repo_id, path, &mut owner_cache);
         let resolution_ctx = ResolutionContext {
             store,
@@ -110,8 +196,26 @@ pub fn reconcile_call_targets(
             if edge.confidence_tier.as_deref() == Some("same_file") {
                 continue;
             }
+            // Typed Go chain resolution already produced the final target.
+            if edge.confidence_tier.as_deref() == Some("go_method") {
+                continue;
+            }
+            // Typed Python receiver resolution already produced the final target.
+            if edge.confidence_tier.as_deref() == Some("python_method") {
+                continue;
+            }
+            if edge.confidence_tier.as_deref() == Some("ts_method") {
+                continue;
+            }
 
             // Direct import-backed resolution never goes through the guard.
+            let ts_resolved = if matches!(language.as_str(), "javascript" | "typescript") {
+                ts_resolver
+                    .as_ref()
+                    .and_then(|resolver| resolver.resolve(path, &meta, &config, repo_root))
+            } else {
+                None
+            };
             let java_resolved = if language == "java" {
                 java_resolver
                     .as_ref()
@@ -124,7 +228,7 @@ pub fn reconcile_call_targets(
                     .map(|node| (node, tier, confidence, None))
             });
 
-            let import_resolved = if java_resolved.is_none() {
+            let import_resolved = if java_resolved.is_none() && ts_resolved.is_none() {
                 resolve_import_target(
                     &resolution_ctx,
                     &meta,
@@ -137,53 +241,61 @@ pub fn reconcile_call_targets(
 
             let resolved = match java_resolved {
                 Some(resolved) => Some(resolved),
-                None => match import_resolved {
-                    Some(resolved) => Some((resolved.0, resolved.1, resolved.2, None)),
-                    None => {
-                        if language == "java" {
-                            // Java duplicate type names across source trees make
-                            // same-package guesses unreliable; rely on imports.
-                            None
-                        } else {
-                            resolve_same_package_target(
-                                &SamePackageContext {
-                                    store,
-                                    language: &language,
-                                    path,
-                                    source_repo_id,
-                                    allowed_repo_ids: &allowed_repo_ids,
-                                },
-                                &meta,
-                                &mut candidate_cache,
-                                &mut owner_cache,
-                            )
-                            .map(|(node, tier, confidence)| {
-                                let owner_id = current_owner.as_deref().unwrap_or("");
-                                let decision = guard.resolve_weak_edge(
-                                    &language,
-                                    owner_id,
-                                    path,
-                                    &node.file_path,
-                                );
-                                let status = match &decision {
-                                    ReachabilityResult::Reachable => {
-                                        Some(ReachabilityStatus::Verified)
-                                    }
-                                    ReachabilityResult::Unknown { reason }
-                                        if reason == "provider_absent"
-                                            || reason == "provider_disabled" =>
-                                    {
-                                        Some(ReachabilityStatus::NotApplicable)
-                                    }
-                                    ReachabilityResult::Unknown { .. } => {
-                                        Some(ReachabilityStatus::Unknown)
-                                    }
-                                    ReachabilityResult::Unreachable => None,
-                                };
-                                (node, tier, confidence, status)
-                            })
-                        }
+                None => match ts_resolved {
+                    Some((qn, tier, confidence)) => {
+                        java_target_node(store, &qn, &mut java_target_cache)
+                            .map(|node| (node, tier, confidence, None))
                     }
+                    None => match import_resolved {
+                        Some(resolved) => Some((resolved.0, resolved.1, resolved.2, None)),
+                        None => {
+                            if matches!(language.as_str(), "java" | "javascript" | "typescript") {
+                                // Duplicate type names across source trees and
+                                // name-only member collisions make same-package
+                                // guesses unreliable (measured precision < 0.4);
+                                // rely on imports and typed receivers instead.
+                                None
+                            } else {
+                                resolve_same_package_target(
+                                    &SamePackageContext {
+                                        store,
+                                        language: &language,
+                                        path,
+                                        source_repo_id,
+                                        allowed_repo_ids: &allowed_repo_ids,
+                                    },
+                                    &meta,
+                                    &mut candidate_cache,
+                                    &mut owner_cache,
+                                )
+                                .map(|(node, tier, confidence)| {
+                                    let owner_id = current_owner.as_deref().unwrap_or("");
+                                    let decision = guard.resolve_weak_edge(
+                                        &language,
+                                        owner_id,
+                                        path,
+                                        &node.file_path,
+                                    );
+                                    let status = match &decision {
+                                        ReachabilityResult::Reachable => {
+                                            Some(ReachabilityStatus::Verified)
+                                        }
+                                        ReachabilityResult::Unknown { reason }
+                                            if reason == "provider_absent"
+                                                || reason == "provider_disabled" =>
+                                        {
+                                            Some(ReachabilityStatus::NotApplicable)
+                                        }
+                                        ReachabilityResult::Unknown { .. } => {
+                                            Some(ReachabilityStatus::Unknown)
+                                        }
+                                        ReachabilityResult::Unreachable => None,
+                                    };
+                                    (node, tier, confidence, status)
+                                })
+                            }
+                        }
+                    },
                 },
             };
 
@@ -196,6 +308,10 @@ pub fn reconcile_call_targets(
                 }
                 continue;
             };
+            if target_node.qualified_name == edge.source_qn {
+                // Never resolve a call to its own caller.
+                continue;
+            }
 
             if tier == "same_package" && reachability.is_none() {
                 // Guard returned Unreachable: reset the stale weak target.
@@ -221,6 +337,26 @@ pub fn reconcile_call_targets(
             edge.confidence = confidence;
             annotate_cross_repo_edge(edge, source_repo_id, &target_node, tier);
             write_reachability(edge, reachability);
+            changed = true;
+        }
+
+        if path.ends_with(".go")
+            && let Some(resolver) = &go_resolver
+            && resolver.drop_unresolved_raw(&mut edges, &nodes)
+        {
+            changed = true;
+        }
+        if path.ends_with(".py")
+            && let Some(resolver) = &python_resolver
+            && resolver.resolve_assigned_chains(
+                path,
+                &mut edges,
+                &nodes,
+                &config,
+                repo_root,
+                &mut python_state,
+            )
+        {
             changed = true;
         }
 
@@ -256,6 +392,32 @@ fn java_target_node(
         });
     cache.insert(qualified_name.to_owned(), node.clone());
     node
+}
+
+/// Every indexed Python file for the repo, sorted for deterministic seeding.
+fn python_file_paths(store: &Store, source_repo_id: &str) -> Result<Vec<String>> {
+    let filter = NodeListFilter {
+        kind: Some("file"),
+        language: Some("python"),
+        subpath: None,
+        repo_id: Some(source_repo_id),
+        exact_dir: None,
+        exclude_subpaths: &[],
+        include_synthetic: false,
+    };
+    let mut paths = Vec::new();
+    let mut offset = 0usize;
+    loop {
+        let page = store.list_nodes(&filter, 500, offset)?;
+        paths.extend(page.nodes.iter().map(|node| node.file_path.clone()));
+        match page.next_offset() {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
 }
 
 fn language_for_path(path: &str) -> &'static str {
@@ -500,119 +662,4 @@ fn imported_symbol_name<'a>(binding: &'a ImportBinding, meta: &'a CallMeta) -> O
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::build::{BuildOptions, build_graph};
-    use crate::config::BuildRunBudget;
-    use std::collections::BTreeMap;
-    use std::path::Path;
-    use std::process::Command;
-    use tempfile::TempDir;
-
-    fn git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "Atlas Test")
-            .env("GIT_AUTHOR_EMAIL", "test@atlas")
-            .env("GIT_COMMITTER_NAME", "Atlas Test")
-            .env("GIT_COMMITTER_EMAIL", "test@atlas")
-            .status()
-            .expect("git command");
-        assert!(status.success(), "git {args:?} failed");
-    }
-
-    fn repo(files: &[(&str, &str)]) -> TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "--quiet"]);
-        for (path, contents) in files {
-            let full = dir.path().join(path);
-            if let Some(parent) = full.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::write(full, contents).unwrap();
-        }
-        git(dir.path(), &["add", "."]);
-        git(dir.path(), &["commit", "--quiet", "-m", "init"]);
-        dir
-    }
-
-    fn build(dir: &TempDir) -> Store {
-        let db = dir.path().join("worldtree.db");
-        build_graph(
-            Utf8Path::from_path(dir.path()).unwrap(),
-            db.to_str().unwrap(),
-            &BuildOptions {
-                fail_fast: true,
-                dry_run: false,
-                batch_size: 16,
-                budget: BuildRunBudget::default(),
-                source_repo_id: None,
-                namespace_qualified_names: false,
-                external_parsers: Vec::new(),
-                extension_language: BTreeMap::new(),
-                backup: crate::backup::BackupPolicy::default(),
-            },
-        )
-        .unwrap();
-        Store::open(db.to_str().unwrap()).unwrap()
-    }
-
-    #[test]
-    fn python_constructor_var_receiver_resolves_across_files() {
-        let dir = repo(&[
-            (
-                "lib.py",
-                "class Session:\n    def request(self):\n        pass\n",
-            ),
-            (
-                "app.py",
-                "from lib import Session\n\ndef run():\n    s = Session()\n    s.request()\n",
-            ),
-        ]);
-        let store = build(&dir);
-        let id = atlas_repo::stable_repo_id(Utf8Path::from_path(dir.path()).unwrap());
-        let edges = store.edges_by_file_for_repo(&id, "app.py").unwrap();
-        assert!(
-            edges.iter().any(|edge| {
-                edge.kind == atlas_core::EdgeKind::Calls
-                    && edge.source_qn == "app.py::fn::run"
-                    && edge.target_qn == "lib.py::method::Session.request"
-            }),
-            "missing typed receiver target: {:?}",
-            edges
-                .iter()
-                .filter(|edge| edge.kind == atlas_core::EdgeKind::Calls)
-                .map(|edge| (&edge.source_qn, &edge.target_qn, &edge.confidence_tier))
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn python_constructor_resolves_through_package_reexport() {
-        let dir = repo(&[
-            ("pkg/__init__.py", "from .impl import Thing\n"),
-            ("pkg/impl.py", "class Thing:\n    pass\n"),
-            (
-                "app.py",
-                "from pkg import Thing\n\ndef make():\n    return Thing()\n",
-            ),
-        ]);
-        let store = build(&dir);
-        let id = atlas_repo::stable_repo_id(Utf8Path::from_path(dir.path()).unwrap());
-        let edges = store.edges_by_file_for_repo(&id, "app.py").unwrap();
-        assert!(
-            edges.iter().any(|edge| {
-                edge.kind == atlas_core::EdgeKind::Calls
-                    && edge.source_qn == "app.py::fn::make"
-                    && edge.target_qn == "pkg/impl.py::class::Thing"
-            }),
-            "missing re-exported constructor target: {:?}",
-            edges
-                .iter()
-                .filter(|edge| edge.kind == atlas_core::EdgeKind::Calls)
-                .map(|edge| (&edge.source_qn, &edge.target_qn, &edge.confidence_tier))
-                .collect::<Vec<_>>()
-        );
-    }
-}
+mod tests;

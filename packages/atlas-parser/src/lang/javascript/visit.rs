@@ -261,15 +261,136 @@ fn visit_class(
         }
     }
 
-    // Walk class body for method definitions.
+    // Walk class body for methods and function-valued properties.
     if let Some(body) = node.child_by_field_name("body") {
         let mut cursor = body.walk();
         for child in body.children(&mut cursor) {
             if facts.methods.contains(&node_key(child)) {
                 visit_method(child, ctx, &qn, lang, nodes, edges);
+            } else if matches!(child.kind(), "public_field_definition" | "field_definition") {
+                visit_class_property(child, ctx, &qn, lang, nodes, edges);
             }
         }
     }
+}
+
+/// Class-property function initializer (`insertNewElement = (e) => {}`).
+/// Truth keys these under the class (`App.insertNewElement`).
+fn visit_class_property(
+    node: TsNode<'_>,
+    ctx: &ParseContext<'_>,
+    class_qn: &str,
+    lang: &str,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) {
+    let class_name = class_qn.split("::").last().unwrap_or("Unknown");
+    if let Some((name, function)) = class_property_function(node, ctx) {
+        let qn = format!("{}::method::{}.{}", ctx.rel_path, class_name, name);
+        let params = function
+            .child_by_field_name("parameters")
+            .map(|n| node_text(n, ctx.source).to_owned());
+        nodes.push(Node {
+            id: NodeId::UNSET,
+            kind: NodeKind::Method,
+            name: name.clone(),
+            qualified_name: qn.clone(),
+            file_path: ctx.rel_path.to_owned(),
+            line_start: start_line(node),
+            line_end: end_line(node),
+            language: lang.to_owned(),
+            parent_name: Some(class_qn.to_owned()),
+            params,
+            return_type: None,
+            modifiers: None,
+            is_test: false,
+            file_hash: ctx.file_hash.to_owned(),
+            extra_json: serde_json::json!({ "property": true }),
+            repo_provenance: None,
+        });
+        edges.push(contains_edge(class_qn, &qn, ctx.rel_path, start_line(node)));
+        return;
+    }
+    // Value class properties become field nodes so receivers can be typed and
+    // initializer calls attributed (`static logTimeWrap = Debug.logWrapper(...)`).
+    let Some(name_node) = node
+        .child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("property"))
+    else {
+        return;
+    };
+    let name = node_text(name_node, ctx.source);
+    if name.is_empty() || name.starts_with('[') {
+        return;
+    }
+    let qn = format!("{}::field::{}.{}", ctx.rel_path, class_name, name);
+    if nodes.iter().any(|existing| existing.qualified_name == qn) {
+        return;
+    }
+    let declared = property_declared_type(node, ctx);
+    nodes.push(Node {
+        id: NodeId::UNSET,
+        kind: NodeKind::Variable,
+        name: name.to_owned(),
+        qualified_name: qn.clone(),
+        file_path: ctx.rel_path.to_owned(),
+        line_start: start_line(node),
+        line_end: end_line(node),
+        language: lang.to_owned(),
+        parent_name: Some(class_qn.to_owned()),
+        params: None,
+        return_type: None,
+        modifiers: None,
+        is_test: false,
+        file_hash: ctx.file_hash.to_owned(),
+        extra_json: match declared {
+            Some(declared) => serde_json::json!({ "kind": "field", "type": declared }),
+            None => serde_json::json!({ "kind": "field" }),
+        },
+        repo_provenance: None,
+    });
+    edges.push(contains_edge(class_qn, &qn, ctx.rel_path, start_line(node)));
+}
+
+/// Declared TS type of a class property: annotation first, `new X()` second.
+fn property_declared_type(node: TsNode<'_>, ctx: &ParseContext<'_>) -> Option<String> {
+    if let Some(annotation) = node.child_by_field_name("type") {
+        let declared = ts_base_type(node_text(annotation, ctx.source));
+        if !declared.is_empty() {
+            return Some(declared);
+        }
+    }
+    let value = node.child_by_field_name("value")?;
+    if value.kind() == "new_expression"
+        && let Some(ctor) = value.child_by_field_name("constructor")
+    {
+        let declared = ts_base_type(node_text(ctor, ctx.source));
+        if !declared.is_empty() {
+            return Some(declared);
+        }
+    }
+    None
+}
+
+fn ts_base_type(text: &str) -> String {
+    text.split('<').next().unwrap_or(text).trim().to_owned()
+}
+
+/// Method-valued class property: `(name, function_node)`.
+fn class_property_function<'a>(
+    node: TsNode<'a>,
+    ctx: &ParseContext<'_>,
+) -> Option<(String, TsNode<'a>)> {
+    let name_node = node
+        .child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("property"))?;
+    let name = node_text(name_node, ctx.source).to_owned();
+    if name.is_empty() || name.starts_with('[') {
+        return None;
+    }
+    let value = node.child_by_field_name("value")?;
+    let function = function_value_node(value, ctx.source)?;
+    Some((name, function))
 }
 
 /// Base types from `class Foo extends A implements I, J`.
@@ -322,7 +443,13 @@ fn visit_method(
     }
 
     let class_name = class_qn.split("::").last().unwrap_or("Unknown");
-    let qn = format!("{}::method::{}.{}", ctx.rel_path, class_name, name);
+    // Truth spells constructor methods as `X.<constructor>`.
+    let node_name = if name == "constructor" {
+        "<constructor>"
+    } else {
+        name
+    };
+    let qn = format!("{}::method::{}.{}", ctx.rel_path, class_name, node_name);
     let params = node
         .child_by_field_name("parameters")
         .map(|n| node_text(n, ctx.source).to_owned());
@@ -330,7 +457,7 @@ fn visit_method(
     nodes.push(Node {
         id: NodeId::UNSET,
         kind: NodeKind::Method,
-        name: name.to_owned(),
+        name: node_name.to_owned(),
         qualified_name: qn.clone(),
         file_path: ctx.rel_path.to_owned(),
         line_start: start_line(node),
@@ -607,6 +734,10 @@ fn visit_ts_type_alias(
     }
 
     let qn = format!("{}::type::{}", ctx.rel_path, name);
+    let annotation = node
+        .child_by_field_name("value")
+        .map(|value| node_text(value, ctx.source).to_owned())
+        .filter(|text| !text.is_empty());
     nodes.push(Node {
         id: NodeId::UNSET,
         kind: NodeKind::Variable,
@@ -622,7 +753,10 @@ fn visit_ts_type_alias(
         modifiers: None,
         is_test: false,
         file_hash: ctx.file_hash.to_owned(),
-        extra_json: serde_json::Value::Null,
+        extra_json: match annotation {
+            Some(annotation) => serde_json::json!({ "annotation": annotation }),
+            None => serde_json::Value::Null,
+        },
         repo_provenance: None,
     });
     edges.push(contains_edge(
@@ -691,6 +825,69 @@ fn visit_variable_declaration(
     }
 }
 
+/// Function-valued object-literal members (`const Debug = { setupInterval: () => {} }`)
+/// become nodes under the object name (`Debug.setupInterval`).
+fn emit_object_function_members(
+    object: TsNode<'_>,
+    ctx: &ParseContext<'_>,
+    owner_name: &str,
+    owner_qn: &str,
+    lang: &str,
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<Edge>,
+) {
+    let mut cursor = object.walk();
+    for child in object.named_children(&mut cursor) {
+        if child.kind() != "pair" {
+            continue;
+        }
+        let Some(key) = child.child_by_field_name("key") else {
+            continue;
+        };
+        let key_text = node_text(key, ctx.source).trim_matches(['"', '\'']);
+        if !is_identifier_like(key_text) {
+            continue;
+        }
+        let Some(value) = child.child_by_field_name("value") else {
+            continue;
+        };
+        let Some(function) = function_value_node(value, ctx.source) else {
+            continue;
+        };
+        let qn = format!("{}::fn::{}.{}", ctx.rel_path, owner_name, key_text);
+        if nodes.iter().any(|existing| existing.qualified_name == qn) {
+            continue;
+        }
+        let params = function
+            .child_by_field_name("parameters")
+            .map(|n| node_text(n, ctx.source).to_owned());
+        nodes.push(Node {
+            id: NodeId::UNSET,
+            kind: NodeKind::Function,
+            name: key_text.to_owned(),
+            qualified_name: qn.clone(),
+            file_path: ctx.rel_path.to_owned(),
+            line_start: start_line(child),
+            line_end: end_line(child),
+            language: lang.to_owned(),
+            parent_name: Some(owner_qn.to_owned()),
+            params,
+            return_type: None,
+            modifiers: None,
+            is_test: false,
+            file_hash: ctx.file_hash.to_owned(),
+            extra_json: serde_json::Value::Null,
+            repo_provenance: None,
+        });
+        edges.push(contains_edge(
+            owner_qn,
+            &qn,
+            ctx.rel_path,
+            start_line(child),
+        ));
+    }
+}
+
 fn visit_variable_declarator(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
@@ -739,6 +936,9 @@ fn visit_variable_declarator(
             ctx.rel_path,
             start_line(node),
         ));
+        if value.kind() == "object" {
+            emit_object_function_members(value, ctx, name, &qn, lang, nodes, edges);
+        }
         return;
     };
 

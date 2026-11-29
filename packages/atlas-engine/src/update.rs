@@ -730,6 +730,26 @@ pub fn update_graph(
         }
     }
 
+    if !opts.dry_run {
+        let reference_enabled = crate::Config::load(&crate::paths::atlas_dir(repo_root.as_str()))
+            .map(|config| config.graph.reference_edges)
+            .unwrap_or(true);
+        match crate::reference_edges::apply_reference_edges(
+            &mut store,
+            repo_root,
+            &source_repo_id,
+            reference_enabled,
+        ) {
+            Ok(summary) => tracing::debug!(
+                files = summary.files,
+                edges = summary.edges,
+                unresolved = summary.unresolved,
+                "reference edges complete"
+            ),
+            Err(err) => tracing::warn!("reference-edge pass failed during update: {err:#}"),
+        }
+    }
+
     let parsed_count = parsed_changed.len() + parsed_deps.len();
 
     let (budget_counters, budget_report) = budget.finish();

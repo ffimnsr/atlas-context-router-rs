@@ -79,7 +79,9 @@
       "modifiers": null,
       "is_test": false,
       "file_hash": "fixture-hash",
-      "extra_json": null
+      "extra_json": {
+        "annotation": "string"
+      }
     },
     {
       "id": 0,

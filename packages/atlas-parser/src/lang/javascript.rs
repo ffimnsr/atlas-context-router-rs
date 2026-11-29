@@ -9,10 +9,12 @@ use crate::lang::common::{
 use crate::query_helpers::{compile_static_query, run_query};
 use crate::traits::{LangParser, ParseContext};
 
-/// Bump when JavaScript/TypeScript extraction rules change; reason: r9 records
-/// class heritage, r8 default-export names, r7 export-from merge, r6 same-source
+/// Bump when JavaScript/TypeScript extraction rules change; reason: r11 type
+/// alias annotations, r10 class fields/property methods, object-literal
+/// members, constructor spelling, and typed-receiver metadata; r9 class
+/// heritage, r8 default-export names, r7 export-from merge, r6 same-source
 /// imports, r5 inline `type`, r4 `import type`, r3 named-only, r2 variables.
-pub const EXTRACTOR_REVISION: u32 = 9;
+pub const EXTRACTOR_REVISION: u32 = 11;
 
 // ---------------------------------------------------------------------------
 // Public parser types
@@ -309,6 +311,202 @@ mod tests {
     #[test]
     fn d_ts_not_supported() {
         assert!(!TsParser.supports("index.d.ts"));
+    }
+
+    #[test]
+    fn ts_class_field_initializer_call_attributes_to_field() {
+        let pf = parse_ts(
+            "class Debug {\n  static logWrapper = () => {};\n  static logTimeWrap = Debug.logWrapper(\"logTime\");\n}\n",
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/app.ts::field::Debug.logTimeWrap"
+                    && edge.target_qn == "src/app.ts::method::Debug.logWrapper"
+            }),
+            "class-field initializer attribution missing: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn ts_class_property_arrow_is_method_and_scopes_calls() {
+        let pf = parse_ts(
+            "class App {\n  insertNewElements = () => {};\n  insertNewElement = () => { this.insertNewElements(); helper(); };\n}\nfunction helper() {}\n",
+        );
+        for name in ["insertNewElements", "insertNewElement"] {
+            assert!(
+                pf.nodes.iter().any(|node| {
+                    node.kind == NodeKind::Method
+                        && node.qualified_name == format!("src/app.ts::method::App.{name}")
+                }),
+                "class property method node missing: {name}"
+            );
+        }
+        let calls: Vec<(&str, &str)> = pf
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == EdgeKind::Calls)
+            .map(|edge| (edge.source_qn.as_str(), edge.target_qn.as_str()))
+            .collect();
+        for expected in [
+            (
+                "src/app.ts::method::App.insertNewElement",
+                "src/app.ts::method::App.insertNewElements",
+            ),
+            (
+                "src/app.ts::method::App.insertNewElement",
+                "src/app.ts::fn::helper",
+            ),
+        ] {
+            assert!(
+                calls.contains(&expected),
+                "missing class-property call {expected:?}: {calls:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ts_static_member_call_resolves_qualified() {
+        let pf = parse_ts(
+            "class ShapeCache {\n  public static delete = (element: number) => {};\n}\nfunction run() { ShapeCache.delete(1); }\n",
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/app.ts::fn::run"
+                    && edge.target_qn == "src/app.ts::method::ShapeCache.delete"
+            }),
+            "qualified static member call missing: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn ts_object_literal_function_member_is_node_and_scopes_calls() {
+        let pf = parse_ts(
+            "const Debug = {\n  setupInterval: () => { schedule(); },\n  logTime: () => { Debug.setupInterval(); },\n};\nfunction schedule() {}\n",
+        );
+        assert!(
+            pf.nodes.iter().any(|node| {
+                node.kind == NodeKind::Function
+                    && node.qualified_name == "src/app.ts::fn::Debug.setupInterval"
+            }),
+            "object member node missing: {:?}",
+            pf.nodes
+                .iter()
+                .map(|node| (&node.kind, &node.qualified_name))
+                .collect::<Vec<_>>()
+        );
+        let calls: Vec<(&str, &str)> = pf
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == EdgeKind::Calls)
+            .map(|edge| (edge.source_qn.as_str(), edge.target_qn.as_str()))
+            .collect();
+        for expected in [
+            (
+                "src/app.ts::fn::Debug.setupInterval",
+                "src/app.ts::fn::schedule",
+            ),
+            (
+                "src/app.ts::fn::Debug.logTime",
+                "src/app.ts::fn::Debug.setupInterval",
+            ),
+        ] {
+            assert!(
+                calls.contains(&expected),
+                "missing object-member call {expected:?}: {calls:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ts_constructor_method_uses_truth_spelling() {
+        let pf = parse_ts("class Service {\n  constructor() { this.start(); }\n  start() {}\n}\n");
+        assert!(
+            pf.nodes.iter().any(|node| {
+                node.kind == NodeKind::Method
+                    && node.qualified_name == "src/app.ts::method::Service.<constructor>"
+            }),
+            "constructor node spelling: {:?}",
+            pf.nodes
+                .iter()
+                .map(|node| (&node.kind, &node.qualified_name))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/app.ts::method::Service.<constructor>"
+                    && edge.target_qn == "src/app.ts::method::Service.start"
+            }),
+            "constructor body calls must attribute to <constructor>"
+        );
+    }
+
+    #[test]
+    fn ts_parameter_annotation_narrows_receiver_type() {
+        let pf = parse_ts("function runWith(scene: Scene) { scene.getSelectedElements(); }\n");
+        let edge = pf.edges.iter().find(|edge| {
+            edge.kind == EdgeKind::Calls && edge.source_qn == "src/app.ts::fn::runWith"
+        });
+        assert!(
+            edge.is_some_and(|edge| {
+                edge.extra_json
+                    .get("receiver_type")
+                    .and_then(|v| v.as_str())
+                    == Some("Scene")
+            }),
+            "parameter-typed receiver metadata missing: {:?}",
+            edge.map(|edge| &edge.extra_json)
+        );
+    }
+
+    #[test]
+    fn ts_new_expression_targets_constructor() {
+        let pf = parse_ts(
+            "class BinaryHeap {\n  constructor() {}\n}\nfunction make() { new BinaryHeap(); }\n",
+        );
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/app.ts::fn::make"
+                    && edge.target_qn == "src/app.ts::method::BinaryHeap.<constructor>"
+            }),
+            "new-expression ctor edge missing: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn ts_module_scope_call_attributes_to_file() {
+        let pf = parse_ts("function boot() {}\nboot();\n");
+        assert!(
+            pf.edges.iter().any(|edge| {
+                edge.kind == EdgeKind::Calls
+                    && edge.source_qn == "src/app.ts"
+                    && edge.target_qn == "src/app.ts::fn::boot"
+            }),
+            "module-scope call must attribute to the file: {:?}",
+            pf.edges
+                .iter()
+                .filter(|edge| edge.kind == EdgeKind::Calls)
+                .map(|edge| (&edge.source_qn, &edge.target_qn))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
