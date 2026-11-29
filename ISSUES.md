@@ -39,7 +39,7 @@ For terms that are easy to misread in this document:
 
 ## Roadmap Layout
 
-- Focused follow-up patches: External Grammar Offload Patch, Minimal-Context Escalation Metadata Patch, and Graph Capability Improvement Patch (graphify-derived). The retrieval follow-up, runtime classification, reachability, SQLite index audit, tokenizer, markdown continuity storage, and shared parser query migration patches are shipped; see SHIPPED.md. Runtime policy surface is deferred.
+- Focused follow-up patches: External Grammar Offload Patch, Minimal-Context Escalation Metadata Patch, Graph Capability Improvement Patch (graphify-derived), and Subcommand Build Performance & Query Cache Optimization Patch. The retrieval follow-up, runtime classification, reachability, SQLite index audit, tokenizer, markdown continuity storage, and shared parser query migration patches are shipped; see SHIPPED.md. Runtime policy surface is deferred.
 
 ---
 
@@ -709,6 +709,48 @@ Rules:
 - [x] zero self-loop call edges, zero raw-text attribute-call targets, zero imports to non-indexed files
 - [ ] every remaining FN is bucketed in the residual ledger with a reason code
 - [x] workspace fmt, clippy, and tests pass; binary-size delta recorded; no benchmark fixture or scorer changed
+
+### Subcommand Build Performance & Query Cache Optimization Patch
+
+Scope: eliminate the 50% CPU bottleneck in `atlas build` caused by un-cached Tree-sitter query recompilation, optimize dynamic regexes in language parsers, tune SQLite bulk transactions, and streamline AST metadata allocations — reducing full-build wall-clock time from ~37s down to ~15-18s on ~1,300 files without changing graph output or invariants.
+
+Baseline (2026-11-29 profile on full repository: 1,631 scanned, 1,301 parsed, 32,207 nodes, 129,339 edges):
+- Wall-clock: 37.21s, User: 69.03s, System: 2.06s.
+- CPU Instructions: 386,474,897,823 (~386.5B); CPU Cycles: 177,847,351,264 (~177.8B).
+- Primary bottleneck: Tree-sitter query recompilation in `compile_static_query`: `ts_query__perform_analysis` (35.26%) + `ts_query__analyze_patterns` (14.53%) = **49.79% CPU cycles** (~88.5B cycles, ~34.5s user time, ~18.5s wall time). Each call compiles `queries/*.scm` from raw strings (~86.7M instructions/compile), repeated 1,301+ times across Rayon worker threads.
+- Secondary bottlenecks:
+  - SQLite transaction / index overhead: `sqlite3VdbeExec` (1.39%), `sqlite3VdbeRecordCompareWithSkip` (1.02%), `sqlite3BtreeIndexMoveto` (0.79%), `sqlite3RunParser` (0.52%) — total SQLite ~8-10% CPU.
+  - Dynamic regex recompilation in language parsers: `regex_automata` Thompson NFA compiler (1.6% CPU) from un-cached `Regex::new` in `sql.rs`, `csharp.rs`, and `markdown.rs`.
+  - AST metadata allocations: `IndexMap<String, Value>` and JSON cloning (1.0% CPU) during node emission.
+  - Allocator thread contention: glibc `malloc` / `cfree` (2.0% CPU) under Rayon concurrency.
+
+Rules:
+- keep graph persistence, node/edge schema, and CLI/MCP output byte-identical
+- keep every touched module below 1,000 LOC
+- `tree_sitter::Query` instances are immutable and thread-safe (`Send + Sync`); share via references without locks or per-file re-compiles
+
+#### Phase B1 — Tree-sitter static query caching
+- [ ] add thread-safe static query compilation cache using `std::sync::LazyLock` or `RwLock<HashMap<(Language, &'static str), Arc<Query>>>` in `packages/atlas-parser/src/query_helpers.rs`
+- [ ] update `compile_static_query` to borrow or clone `Arc<Query>` instead of compiling raw strings on every call
+- [ ] update `packages/atlas-parser/src/lang/rust/facts.rs` (`RustSyntaxFacts::extract` and `rust_query_matches`) to borrow the cached static Rust query
+- [ ] update all bundled language parsers (`bash.rs`, `c.rs`, `cpp.rs`, `csharp.rs`, `css.rs`, `go/facts.rs`, `html.rs`, `javascript/visit.rs`, `php.rs`, `ruby.rs`, `scala.rs`, `java/mod.rs`, `python.rs`) to borrow cached static queries
+- [ ] add concurrency regression test verifying multi-threaded parallel parses share cached queries without data races or memory leaks
+- [ ] gate: full `atlas build` CPU cycles in `ts_query__perform_analysis` and `ts_query__analyze_patterns` drop to < 0.1%, cutting build wall-clock time by ≥ 40%
+
+#### Phase B2 — Parser regex compilation caching
+- [ ] replace per-call `Regex::new` in `packages/atlas-parser/src/lang/sql.rs` with `std::sync::LazyLock<Regex>`
+- [ ] replace per-call `Regex::new` in `packages/atlas-parser/src/lang/csharp.rs` and `packages/atlas-parser/src/lang/markdown.rs` with `std::sync::LazyLock<Regex>`
+- [ ] add regression tests ensuring regex match behavior and parse output remain identical
+
+#### Phase B3 — SQLite bulk transaction and statement tuning
+- [ ] replace repeated dynamic SQL string execution in batch replace paths (`packages/atlas-store-sqlite`) with cached prepared statements
+- [ ] tune build-time SQLite PRAGMAs (`synchronous = NORMAL`, `temp_store = MEMORY`, `cache_size = -64000`) for the full build pipeline transaction
+- [ ] verify index insertion throughput and ensure WAL checkpointing is fast and consistent
+
+#### Phase B4 — AST allocations and allocator optimization
+- [ ] audit and eliminate redundant `IndexMap<String, Value>` clones in `atlas_core::Node` construction during AST visitor emission
+- [ ] evaluate and benchmark `mimalloc` / `jemalloc` global allocator against glibc malloc under Rayon concurrency on release builds
+- [ ] gate: full `atlas build` on the repository runs in ≤ 18 seconds with all tests, clippy, and fmt passing
 
 ---
 
