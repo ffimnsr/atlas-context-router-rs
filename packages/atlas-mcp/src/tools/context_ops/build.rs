@@ -351,6 +351,7 @@ fn execute_graph_operation(
                         enabled: config.maintenance.backup_before_write,
                         keep: config.maintenance.backup_keep.clamp(1, 2),
                     },
+                    progress: None,
                 },
             )
         };

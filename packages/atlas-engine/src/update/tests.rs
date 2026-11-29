@@ -73,6 +73,7 @@ fn update_graph_blocks_when_parse_failure_budget_is_exceeded() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
@@ -202,6 +203,7 @@ fn update_graph_registers_repo_root_for_repo_scoped_reads() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
@@ -287,6 +289,7 @@ fn body_only_update_preserves_cross_file_caller_edge() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
@@ -346,6 +349,7 @@ fn update_changed_files_parallel_parse_completes_before_store_write() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
@@ -419,6 +423,7 @@ fn copied_file_update_keeps_source_graph() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
@@ -488,6 +493,7 @@ fn update_explicit_file_list_parse_completes_before_store_write() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
@@ -568,6 +574,7 @@ fn update_default_target_reparses_committed_changes() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
@@ -637,6 +644,7 @@ fn update_default_target_advances_indexed_ref_and_noops_when_clean() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
@@ -653,6 +661,12 @@ fn update_default_target_advances_indexed_ref_and_noops_when_clean() {
         "clean update must advance the indexed ref to HEAD"
     );
 
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events_clone = std::sync::Arc::clone(&events);
+    let progress = std::sync::Arc::new(move |event| {
+        events_clone.lock().unwrap().push(event);
+    });
+
     let second = update_graph(
         Utf8Path::from_path(repo_root).unwrap(),
         db_path.to_str().unwrap(),
@@ -667,11 +681,25 @@ fn update_default_target_advances_indexed_ref_and_noops_when_clean() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: Some(progress),
         },
     )
     .unwrap();
     assert_eq!(second.parsed, 0, "clean tree after sync must be a no-op");
     assert_eq!(second.deleted, 0, "clean tree must not delete anything");
+    assert!(
+        second.backup.is_none(),
+        "clean update must not create backup"
+    );
+    let recorded = events.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            crate::build::BuildProgressEvent::ScanStarted,
+            crate::build::BuildProgressEvent::ScanCompleted { total_files: 0 },
+            crate::build::BuildProgressEvent::Finished,
+        ]
+    );
 }
 
 #[test]
@@ -714,6 +742,7 @@ fn update_default_target_still_sees_unstaged_changes() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();

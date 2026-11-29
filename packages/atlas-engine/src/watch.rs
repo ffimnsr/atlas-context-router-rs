@@ -623,16 +623,12 @@ fn update_options_for_batch(
     backup: &crate::backup::BackupPolicy,
 ) -> crate::update::UpdateOptions {
     crate::update::UpdateOptions {
-        fail_fast: false,
-        dry_run: false,
         batch_size,
         target: plan.target.clone(),
-        budget: crate::config::BuildRunBudget::default(),
-        source_repo_id: None,
-        namespace_qualified_names: false,
         external_parsers: external_parsers.to_vec(),
         extension_language: extension_language.clone(),
         backup: *backup,
+        ..Default::default()
     }
 }
 

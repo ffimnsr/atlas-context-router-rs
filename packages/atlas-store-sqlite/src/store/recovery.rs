@@ -324,15 +324,52 @@ fn inspect_graph_store_health(
         }
     };
 
-    store.graph_store_health_class().map_err(|error| {
-        GraphStoreRecoveryError::new(
+    let needs_probe = match store.last_integrity_probe_at() {
+        Ok(Some(probed_at)) => {
+            match time::OffsetDateTime::parse(
+                &probed_at,
+                &time::format_description::well_known::Rfc3339,
+            ) {
+                Ok(dt) => time::OffsetDateTime::now_utc() - dt >= time::Duration::seconds(300),
+                Err(_) => true,
+            }
+        }
+        _ => true,
+    };
+
+    if needs_probe {
+        match store.graph_store_health_probe() {
+            Ok(Some(health_class)) => return Ok(Some(health_class)),
+            Ok(None) => {
+                if let Ok(now) = time::OffsetDateTime::now_utc()
+                    .format(&time::format_description::well_known::Rfc3339)
+                {
+                    let _ = store.record_integrity_probe_at(&now);
+                }
+            }
+            Err(error) => {
+                return Err(GraphStoreRecoveryError::new(
+                    db_path,
+                    classify_graph_store_error(&error.to_string()),
+                    GraphRecoveryMode::BlockOnly,
+                    None,
+                    Some(error.to_string()),
+                ));
+            }
+        }
+    }
+
+    match store.graph_store_structural_probe() {
+        Ok(Some(health_class)) => Ok(Some(health_class)),
+        Ok(None) => Ok(None),
+        Err(error) => Err(GraphStoreRecoveryError::new(
             db_path,
             classify_graph_store_error(&error.to_string()),
             GraphRecoveryMode::BlockOnly,
             None,
             Some(error.to_string()),
-        )
-    })
+        )),
+    }
 }
 
 fn quarantine_graph_store(db_path: &str) -> Result<String, AtlasError> {

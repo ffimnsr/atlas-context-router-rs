@@ -20,6 +20,7 @@ use camino::Utf8Path;
 use rayon::prelude::*;
 
 use crate::annotate::{annotate_parsed_file_owner, annotate_parsed_file_repo};
+use crate::build::{BuildProgressCallback, BuildProgressEvent};
 use crate::build_budget::{BuildBudgetDecision, BuildBudgetTracker};
 use crate::call_resolution::reconcile_call_targets;
 use crate::config::BuildRunBudget;
@@ -92,6 +93,8 @@ pub struct UpdateOptions {
     pub extension_language: BTreeMap<String, String>,
     /// Pre-write backup policy for `worldtree.db`.
     pub backup: crate::backup::BackupPolicy,
+    /// Optional progress callback invoked during update stages.
+    pub progress: Option<BuildProgressCallback>,
 }
 
 impl Default for UpdateOptions {
@@ -107,6 +110,7 @@ impl Default for UpdateOptions {
             external_parsers: Vec::new(),
             extension_language: BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         }
     }
 }
@@ -207,7 +211,6 @@ pub fn update_graph(
 
     let mut store =
         Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
-    let backup_info = crate::backup::pre_write_backup(&store, db_path, &opts.backup, opts.dry_run)?;
     let source_repo_id = opts
         .source_repo_id
         .clone()
@@ -231,6 +234,10 @@ pub fn update_graph(
     }
 
     let owners = discover_package_owners(repo_root).context("cannot discover package owners")?;
+
+    if let Some(cb) = &opts.progress {
+        cb(BuildProgressEvent::ScanStarted);
+    }
 
     // ── Determine which files changed ────────────────────────────────────────
     let _diff_span = tracing::info_span!("update.detect_changes").entered();
@@ -265,6 +272,12 @@ pub fn update_graph(
     budget.set_files_discovered(git_changes.len());
 
     drop(_diff_span);
+
+    if let Some(cb) = &opts.progress {
+        cb(BuildProgressEvent::ScanCompleted {
+            total_files: git_changes.len(),
+        });
+    }
 
     let mut to_delete: Vec<String> = Vec::new();
     let mut to_parse_paths: Vec<String> = Vec::new();
@@ -310,9 +323,72 @@ pub fn update_graph(
             ChangeType::Copied => {
                 to_parse_paths.push(cf.path.clone());
             }
-            _ => to_parse_paths.push(cf.path.clone()),
+            _ => {
+                if !matches!(opts.target, UpdateTarget::Files(_)) {
+                    let new_abs = repo_root.join(&cf.path);
+                    if let Ok(new_hash) = hash_file(&new_abs)
+                        && let Ok(Some(stored_hash)) =
+                            store.file_hash_for_repo(&source_repo_id, &cf.path)
+                        && new_hash == stored_hash
+                    {
+                        continue;
+                    }
+                }
+                to_parse_paths.push(cf.path.clone());
+            }
         }
     }
+
+    if to_delete.is_empty() && to_parse_paths.is_empty() && to_rename.is_empty() {
+        if !opts.dry_run
+            && let Some(head) = head_ref(repo_root)
+            && let Err(error) =
+                store.set_last_indexed_ref(repo_root.as_str(), &source_repo_id, &head)
+        {
+            tracing::warn!("cannot record indexed ref: {error:#}");
+        }
+
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::Finished);
+        }
+
+        let (budget_counters, budget_report) = budget.finish();
+        let coverage = crate::coverage::measure_repo_coverage(
+            repo_root,
+            &store,
+            &source_repo_id,
+            &opts.external_parsers,
+            &opts.extension_language,
+        )
+        .unwrap_or_default();
+
+        return Ok(UpdateSummary {
+            deleted: 0,
+            renamed: 0,
+            parsed: 0,
+            skipped_unsupported: 0,
+            parse_errors: 0,
+            chunk_upsert_failures: 0,
+            call_target_reconcile_failures: 0,
+            mention_resolved: 0,
+            mention_ambiguous: 0,
+            imports: crate::import_edges::ImportEdgeSummary::default(),
+            heritage: crate::heritage::HeritageSummary::default(),
+            files_scanned: coverage.files_scanned,
+            files_represented: coverage.files_represented,
+            unclassified_top_extensions: coverage.unclassified_top_extensions,
+            nodes_updated: 0,
+            edges_updated: 0,
+            warnings: Vec::new(),
+            budget_counters,
+            budget: budget_report,
+            reachability: crate::reachability::ReachabilitySummary::default(),
+            backup: None,
+            elapsed_ms: started.elapsed().as_millis(),
+        });
+    }
+
+    let backup_info = crate::backup::pre_write_backup(&store, db_path, &opts.backup, opts.dry_run)?;
 
     // ── Stable renames (hash-unchanged) ─────────────────────────────────────
     let renamed_count = to_rename.len();
@@ -375,6 +451,11 @@ pub fn update_graph(
     skipped_unsupported += changed_unsupported;
 
     let _parse_span = tracing::info_span!("update.parse_changed").entered();
+    if let Some(cb) = &opts.progress {
+        cb(BuildProgressEvent::ParseStarted {
+            total_files: changed_candidates.len(),
+        });
+    }
     let mut parsed_changed: Vec<ParsedFile> = Vec::new();
     let mut changed_budgeted: Vec<(String, camino::Utf8PathBuf)> = Vec::new();
     let mut budget_blocked = false;
@@ -484,6 +565,14 @@ pub fn update_graph(
             if budget_blocked {
                 break;
             }
+        }
+
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::BatchCompleted {
+                parsed_batch: chunk.len(),
+                total_parsed: parsed_changed.len(),
+                total_files: changed_budgeted.len(),
+            });
         }
 
         if budget_blocked {
@@ -627,6 +716,14 @@ pub fn update_graph(
             }
         }
 
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::BatchCompleted {
+                parsed_batch: chunk.len(),
+                total_parsed: parsed_changed.len() + parsed_deps.len(),
+                total_files: changed_budgeted.len() + dep_budgeted.len(),
+            });
+        }
+
         if budget_blocked {
             break;
         }
@@ -681,6 +778,11 @@ pub fn update_graph(
     drop(_write_span);
 
     if !opts.dry_run {
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::PostProcessStarted {
+                phase: "package_owners",
+            });
+        }
         refresh_owner_graphs(
             &mut store,
             repo_root,
@@ -696,6 +798,11 @@ pub fn update_graph(
     let mut reachability = crate::reachability::ReachabilitySummary::default();
     let mut import_edges = crate::import_edges::ImportEdgeSummary::default();
     if !opts.dry_run {
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::PostProcessStarted {
+                phase: "import_edges",
+            });
+        }
         match crate::import_edges::refresh_import_edges(&mut store, repo_root, &source_repo_id) {
             Ok(summary) => import_edges = summary,
             Err(err) => {
@@ -706,6 +813,9 @@ pub fn update_graph(
 
     let mut heritage = crate::heritage::HeritageSummary::default();
     if !opts.dry_run {
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::PostProcessStarted { phase: "heritage" });
+        }
         match crate::heritage::refresh_heritage_edges(&mut store, repo_root, &source_repo_id) {
             Ok(summary) => heritage = summary,
             Err(err) => {
@@ -715,6 +825,11 @@ pub fn update_graph(
     }
 
     if !resolved_paths.is_empty() && !opts.dry_run {
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::PostProcessStarted {
+                phase: "call_targets",
+            });
+        }
         match reconcile_call_targets(&mut store, repo_root, &source_repo_id, &resolved_paths) {
             Ok(reconcile) => {
                 tracing::debug!(
@@ -731,6 +846,11 @@ pub fn update_graph(
     }
 
     if !opts.dry_run {
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::PostProcessStarted {
+                phase: "reference_edges",
+            });
+        }
         let reference_enabled = crate::Config::load(&crate::paths::atlas_dir(repo_root.as_str()))
             .map(|config| config.graph.reference_edges)
             .unwrap_or(true);
@@ -757,6 +877,11 @@ pub fn update_graph(
     let mut mention_resolved = 0usize;
     let mut mention_ambiguous = 0usize;
     if !opts.dry_run {
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::PostProcessStarted {
+                phase: "doc_mentions",
+            });
+        }
         match crate::doc_mentions::refresh_doc_mentions(&mut store, repo_root, &source_repo_id) {
             Ok(summary) => {
                 mention_resolved = summary.resolved;
@@ -766,6 +891,11 @@ pub fn update_graph(
         }
     }
     if !opts.dry_run {
+        if let Some(cb) = &opts.progress {
+            cb(BuildProgressEvent::PostProcessStarted {
+                phase: "fold_duplicates",
+            });
+        }
         match store.fold_duplicate_edges_for_repo(&source_repo_id) {
             Ok(fold) => {
                 tracing::debug!(
@@ -836,6 +966,10 @@ pub fn update_graph(
         && let Err(error) = store.set_last_indexed_ref(repo_root.as_str(), &source_repo_id, &head)
     {
         tracing::warn!("cannot record indexed ref: {error:#}");
+    }
+
+    if let Some(cb) = &opts.progress {
+        cb(BuildProgressEvent::Finished);
     }
 
     Ok(summary)
