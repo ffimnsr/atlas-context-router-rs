@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use atlas_core::{AtlasError, Node, ParsedFile, RepoProvenance, Result};
+use atlas_core::{AtlasError, Edge, Node, ParsedFile, RepoProvenance, Result};
 use rusqlite::{Connection, params};
 use tracing::info;
 
@@ -381,6 +381,71 @@ impl Store {
                     edges = normalized.edges.len(),
                     "replaced file graph"
                 );
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    pub fn rewrite_file_edges_for_repo(
+        &mut self,
+        source_repo_id: &str,
+        path: &str,
+        edges: &[Edge],
+    ) -> Result<()> {
+        let normalized = canonicalize_graph_slice(path, &[], edges)?;
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        let default_repo_provenance = RepoProvenance::new(source_repo_id.to_owned())
+            .with_repo_fingerprint(format!("repo_fp_{source_repo_id}"));
+        let prov_ctx = ProvenanceContext::new(&default_repo_provenance);
+
+        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
+        let result = (|| -> Result<()> {
+            self.conn
+                .execute(
+                    "DELETE FROM edges WHERE source_repo_id = ?1 AND file_path = ?2",
+                    params![source_repo_id, normalized.path],
+                )
+                .map_err(db_err)?;
+
+            if !normalized.edges.is_empty() {
+                let mut insert_edge = self
+                    .conn
+                    .prepare_cached(
+                        "INSERT INTO edges
+                             (kind, source_qualified, target_qualified, file_path,
+                              line, confidence, confidence_tier, extra_json, source_repo_id)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    )
+                    .map_err(db_err)?;
+
+                for edge in &normalized.edges {
+                    let extra = prov_ctx
+                        .serialize_extra(&edge.extra_json, edge.repo_provenance.as_ref())?;
+                    insert_edge
+                        .execute(params![
+                            edge.kind.as_str(),
+                            edge.source_qn,
+                            edge.target_qn,
+                            edge.file_path,
+                            edge.line,
+                            edge.confidence,
+                            edge.confidence_tier,
+                            extra.as_ref(),
+                            source_repo_id,
+                        ])
+                        .map_err(db_err)?;
+                }
+            }
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT").map_err(db_err)?;
                 Ok(())
             }
             Err(e) => {

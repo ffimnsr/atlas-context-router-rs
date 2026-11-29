@@ -6,10 +6,7 @@ use rusqlite::params;
 
 use super::{
     Store,
-    helpers::{
-        canonicalize_graph_slice, canonicalize_repo_path, repeat_placeholders, row_to_edge,
-        row_to_node,
-    },
+    helpers::{canonicalize_repo_path, repeat_placeholders, row_to_edge, row_to_node},
 };
 
 /// Maximum page size accepted by [`Store::list_nodes`].
@@ -443,47 +440,6 @@ impl Store {
             .filter_map(|r| r.ok())
             .collect();
         Ok(rows)
-    }
-
-    pub fn rewrite_file_edges_for_repo(
-        &mut self,
-        source_repo_id: &str,
-        path: &str,
-        edges: &[atlas_core::Edge],
-    ) -> Result<()> {
-        let normalized = canonicalize_graph_slice(path, &[], edges)?;
-        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
-        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
-        self.conn
-            .execute(
-                "DELETE FROM edges WHERE source_repo_id = ?1 AND file_path = ?2",
-                params![source_repo_id, normalized.path],
-            )
-            .map_err(db_err)?;
-        for edge in &normalized.edges {
-            let extra = serde_json::to_string(&edge.extra_json).map_err(AtlasError::Serde)?;
-            self.conn
-                .execute(
-                    "INSERT INTO edges
-                         (kind, source_qualified, target_qualified, file_path,
-                          line, confidence, confidence_tier, extra_json, source_repo_id)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                    params![
-                        edge.kind.as_str(),
-                        edge.source_qn,
-                        edge.target_qn,
-                        edge.file_path,
-                        edge.line,
-                        edge.confidence,
-                        edge.confidence_tier,
-                        extra,
-                        source_repo_id,
-                    ],
-                )
-                .map_err(db_err)?;
-        }
-        self.conn.execute_batch("COMMIT").map_err(db_err)?;
-        Ok(())
     }
 
     /// Return callable nodes with the given simple `name` and `language`.

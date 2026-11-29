@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use atlas_core::{AtlasError, ConfidenceMix, Edge, EdgeEvidence, Result, edge_evidence};
+use atlas_core::{
+    AtlasError, ConfidenceMix, Edge, EdgeEvidence, RepoProvenance, Result, edge_evidence,
+};
 use rusqlite::params;
 use serde_json::Value;
 
@@ -185,6 +187,10 @@ impl Store {
     ) -> Result<usize> {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
         let path = super::helpers::canonicalize_repo_path(doc_path)?;
+        let default_repo_provenance = RepoProvenance::new(source_repo_id.to_owned())
+            .with_repo_fingerprint(format!("repo_fp_{source_repo_id}"));
+        let prov_ctx = super::mutation_replace::ProvenanceContext::new(&default_repo_provenance);
+
         self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
         let finish = (|| -> Result<usize> {
             self.conn
@@ -195,26 +201,30 @@ impl Store {
                     params![source_repo_id, path],
                 )
                 .map_err(db_err)?;
+            let mut insert_edge = self
+                .conn
+                .prepare_cached(
+                    "INSERT INTO edges
+                         (kind, source_qualified, target_qualified, file_path,
+                          line, confidence, confidence_tier, extra_json, source_repo_id)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                )
+                .map_err(db_err)?;
             for edge in edges {
-                let extra = serde_json::to_string(&edge.extra_json).map_err(AtlasError::Serde)?;
-                self.conn
-                    .execute(
-                        "INSERT INTO edges
-                             (kind, source_qualified, target_qualified, file_path,
-                              line, confidence, confidence_tier, extra_json, source_repo_id)
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                        params![
-                            edge.kind.as_str(),
-                            edge.source_qn,
-                            edge.target_qn,
-                            path,
-                            edge.line,
-                            edge.confidence,
-                            edge.confidence_tier,
-                            extra,
-                            source_repo_id,
-                        ],
-                    )
+                let extra =
+                    prov_ctx.serialize_extra(&edge.extra_json, edge.repo_provenance.as_ref())?;
+                insert_edge
+                    .execute(params![
+                        edge.kind.as_str(),
+                        edge.source_qn,
+                        edge.target_qn,
+                        path,
+                        edge.line,
+                        edge.confidence,
+                        edge.confidence_tier,
+                        extra.as_ref(),
+                        source_repo_id,
+                    ])
                     .map_err(db_err)?;
             }
             Ok(edges.len())

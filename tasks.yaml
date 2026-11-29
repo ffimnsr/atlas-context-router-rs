@@ -76,22 +76,18 @@ tasks:
     description: Run legacy cargo-tarpaulin coverage analysis and output HTML report.
   install:
     commands:
-      - cargo install --path packages/atlas-cli
-    description: Install the atlas-cli binary from the local package.
-  install-local:
-    commands:
       - |
         mkdir -p "${HOME}/.local/bin"
-        cargo install --force --path packages/atlas-cli --root "${HOME}/.local"
+        cargo install --force --frozen --path packages/atlas-cli --root "${HOME}/.local"
     description: Install the atlas-cli binary to ~/.local/bin.
   install-githooks:
     commands:
-      - bash -lc 'mkdir -p .githooks && rm -rf .git/hooks && ln -s ../.githooks .git/hooks'
-    description: Replace `.git/hooks` with symlink to repo `.githooks`.
+      - git config --local core.hooksPath .githooks
+    description: Configure local git repository to use `.githooks`.
   uninstall-githooks:
     commands:
-      - bash -lc 'if [ -L .git/hooks ]; then rm .git/hooks; fi && mkdir -p .git/hooks'
-    description: Remove `.git/hooks` symlink and recreate local hooks directory.
+      - git config --local --unset core.hooksPath
+    description: Unset local git `core.hooksPath`.
   lf:
     commands:
       - |

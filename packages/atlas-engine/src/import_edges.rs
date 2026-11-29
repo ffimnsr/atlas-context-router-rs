@@ -350,7 +350,7 @@ fn link_edge(file_qn: &str, node: &Node) -> Edge {
         confidence: 1.0,
         confidence_tier: Some("definite".to_owned()),
         extra_json: serde_json::Value::Null,
-        repo_provenance: None,
+        repo_provenance: node.repo_provenance.clone(),
     }
 }
 

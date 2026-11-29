@@ -735,6 +735,14 @@ fn repo_scoped_file_reads_and_edge_rewrite_preserve_other_repo() {
         repo_b_edges[0].target_qn,
         "repo::repo-b::shared.rs::fn::run"
     );
+    assert_eq!(
+        repo_a_edges[0]
+            .repo_provenance
+            .as_ref()
+            .map(|p| p.repo_id.as_str()),
+        Some("repo-a")
+    );
+    assert!(store.missing_repo_provenance_rows(10).unwrap().is_empty());
 }
 
 // -------------------------------------------------------------------------
