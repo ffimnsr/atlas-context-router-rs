@@ -1,12 +1,10 @@
 use std::io;
 use std::io::IsTerminal;
-use std::time::Duration;
 
 use anyhow::Result;
 use atlas_history::HistoryEstimateSummary;
 use atlas_history::{BuildPersistProgressKind, BuildProgressEvent};
 use dialoguer::{Confirm, theme::ColorfulTheme};
-use indicatif::{ProgressBar, ProgressStyle};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HistoryOutputMode {
@@ -14,39 +12,18 @@ pub(crate) enum HistoryOutputMode {
     Full,
 }
 
+use crate::commands::progress::CliProgressState;
+
 pub(crate) struct HistoryBuildProgress {
-    state: ProgressState,
+    state: CliProgressState,
     completed_units: u64,
     total_units: u64,
 }
 
-enum ProgressState {
-    Hidden,
-    Plain,
-    Bar(ProgressBar),
-}
-
 impl HistoryBuildProgress {
     pub(crate) fn new(enabled: bool) -> Self {
-        let state = if !enabled {
-            ProgressState::Hidden
-        } else if io::stderr().is_terminal() {
-            let bar = ProgressBar::new(0);
-            bar.set_style(
-                ProgressStyle::with_template(
-                    "{spinner:.cyan} {pos}/{len} [{elapsed_precise}] {wide_bar:.cyan/blue} {msg}",
-                )
-                .expect("valid progress template")
-                .progress_chars("=>-"),
-            );
-            bar.enable_steady_tick(Duration::from_millis(100));
-            ProgressState::Bar(bar)
-        } else {
-            ProgressState::Plain
-        };
-
         Self {
-            state,
+            state: CliProgressState::new(enabled),
             completed_units: 0,
             total_units: 0,
         }
@@ -54,27 +31,24 @@ impl HistoryBuildProgress {
 
     pub(crate) fn observe(&mut self, event: BuildProgressEvent) {
         match event {
-            BuildProgressEvent::RunStarted { total_commits } => match &self.state {
-                ProgressState::Plain => {
+            BuildProgressEvent::RunStarted { total_commits } => {
+                if self.state.is_plain() {
                     eprintln!("progress start: {total_commits} commit(s)");
+                } else if self.state.is_bar() {
+                    self.state
+                        .set_message(format!("resolving {total_commits} commit(s)"));
                 }
-                ProgressState::Bar(bar) => {
-                    bar.set_message(format!("resolving {total_commits} commit(s)"));
-                }
-                ProgressState::Hidden => {}
-            },
-            BuildProgressEvent::RunPhaseChanged { message } => match &self.state {
-                ProgressState::Plain => {
-                    let total = self.total_units.max(self.completed_units);
+            }
+            BuildProgressEvent::RunPhaseChanged { message } => {
+                let total = self.total_units.max(self.completed_units);
+                if self.state.is_plain() {
                     eprintln!("progress {}/{} {message}", self.completed_units, total);
+                } else if self.state.is_bar() {
+                    self.state.set_length(total);
+                    self.state.set_position(self.completed_units);
+                    self.state.set_message(message);
                 }
-                ProgressState::Bar(bar) => {
-                    bar.set_length(self.total_units.max(self.completed_units));
-                    bar.set_position(self.completed_units);
-                    bar.set_message(message);
-                }
-                ProgressState::Hidden => {}
-            },
+            }
             BuildProgressEvent::CommitStarted {
                 commit_index,
                 total_commits,
@@ -87,13 +61,11 @@ impl HistoryBuildProgress {
                     "[{commit_index}/{total_commits}] {} enumerate {total_files} file(s)",
                     short_sha(&commit_sha)
                 );
-                match &self.state {
-                    ProgressState::Plain => eprintln!("{message}"),
-                    ProgressState::Bar(bar) => {
-                        bar.set_length(self.total_units);
-                        bar.set_message(message);
-                    }
-                    ProgressState::Hidden => {}
+                if self.state.is_plain() {
+                    eprintln!("{message}");
+                } else if self.state.is_bar() {
+                    self.state.switch_to_bounded(self.total_units, message);
+                    self.state.set_position(self.completed_units);
                 }
             }
             BuildProgressEvent::CommitSkipped {
@@ -105,12 +77,10 @@ impl HistoryBuildProgress {
                     "[{commit_index}/{total_commits}] {} already indexed",
                     short_sha(&commit_sha)
                 );
-                match &self.state {
-                    ProgressState::Plain => eprintln!("{message}"),
-                    ProgressState::Bar(bar) => {
-                        bar.set_message(message);
-                    }
-                    ProgressState::Hidden => {}
+                if self.state.is_plain() {
+                    eprintln!("{message}");
+                } else if self.state.is_bar() {
+                    self.state.set_message(message);
                 }
             }
             BuildProgressEvent::FileProcessed {
@@ -127,16 +97,12 @@ impl HistoryBuildProgress {
                     "[{commit_index}/{total_commits}] {} {outcome}: {file_path}",
                     short_sha(&commit_sha)
                 );
-                match &self.state {
-                    ProgressState::Plain => {
-                        eprintln!("progress {}/{} {message}", self.completed_units, total);
-                    }
-                    ProgressState::Bar(bar) => {
-                        bar.set_length(total);
-                        bar.set_position(self.completed_units);
-                        bar.set_message(message);
-                    }
-                    ProgressState::Hidden => {}
+                if self.state.is_plain() {
+                    eprintln!("progress {}/{} {message}", self.completed_units, total);
+                } else if self.state.is_bar() {
+                    self.state.set_length(total);
+                    self.state.set_position(self.completed_units);
+                    self.state.set_message(message);
                 }
             }
             BuildProgressEvent::CommitPersistStepStarted {
@@ -154,25 +120,19 @@ impl HistoryBuildProgress {
                     short_sha(&commit_sha),
                     step.label()
                 );
-                match &self.state {
-                    ProgressState::Plain => {
-                        eprintln!("progress {}/{} {message}", self.completed_units, total);
-                    }
-                    ProgressState::Bar(bar) => {
-                        bar.set_length(total);
-                        bar.set_position(self.completed_units);
-                        bar.set_message(message);
-                    }
-                    ProgressState::Hidden => {}
+                if self.state.is_plain() {
+                    eprintln!("progress {}/{} {message}", self.completed_units, total);
+                } else if self.state.is_bar() {
+                    self.state.set_length(total);
+                    self.state.set_position(self.completed_units);
+                    self.state.set_message(message);
                 }
             }
         }
     }
 
     pub(crate) fn finish(&self) {
-        if let ProgressState::Bar(bar) = &self.state {
-            bar.finish_and_clear();
-        }
+        self.state.finish();
     }
 }
 
