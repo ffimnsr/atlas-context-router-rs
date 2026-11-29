@@ -730,12 +730,12 @@ Rules:
 - `tree_sitter::Query` instances are immutable and thread-safe (`Send + Sync`); share via references without locks or per-file re-compiles
 
 #### Phase B1 — Tree-sitter static query caching
-- [ ] add thread-safe static query compilation cache using `std::sync::LazyLock` or `RwLock<HashMap<(Language, &'static str), Arc<Query>>>` in `packages/atlas-parser/src/query_helpers.rs`
-- [ ] update `compile_static_query` to borrow or clone `Arc<Query>` instead of compiling raw strings on every call
-- [ ] update `packages/atlas-parser/src/lang/rust/facts.rs` (`RustSyntaxFacts::extract` and `rust_query_matches`) to borrow the cached static Rust query
-- [ ] update all bundled language parsers (`bash.rs`, `c.rs`, `cpp.rs`, `csharp.rs`, `css.rs`, `go/facts.rs`, `html.rs`, `javascript/visit.rs`, `php.rs`, `ruby.rs`, `scala.rs`, `java/mod.rs`, `python.rs`) to borrow cached static queries
-- [ ] add concurrency regression test verifying multi-threaded parallel parses share cached queries without data races or memory leaks
-- [ ] gate: full `atlas build` CPU cycles in `ts_query__perform_analysis` and `ts_query__analyze_patterns` drop to < 0.1%, cutting build wall-clock time by ≥ 40%
+- [x] add thread-safe static query compilation cache using `std::sync::LazyLock` or `RwLock<HashMap<(Language, &'static str), Arc<Query>>>` in `packages/atlas-parser/src/query_helpers.rs`
+- [x] update `compile_static_query` to borrow or clone `Arc<Query>` instead of compiling raw strings on every call
+- [x] update `packages/atlas-parser/src/lang/rust/facts.rs` (`RustSyntaxFacts::extract` and `rust_query_matches`) to borrow the cached static Rust query
+- [x] update all bundled language parsers (`bash.rs`, `c.rs`, `cpp.rs`, `csharp.rs`, `css.rs`, `go/facts.rs`, `html.rs`, `javascript/visit.rs`, `php.rs`, `ruby.rs`, `scala.rs`, `java/mod.rs`, `python.rs`) to borrow cached static queries
+- [x] add concurrency regression test verifying multi-threaded parallel parses share cached queries without data races or memory leaks
+- [x] gate: full `atlas build` CPU cycles in `ts_query__perform_analysis` and `ts_query__analyze_patterns` drop to < 0.1%, cutting build wall-clock time by ≥ 40%
 
 #### Phase B2 — Parser regex compilation caching
 - [ ] replace per-call `Regex::new` in `packages/atlas-parser/src/lang/sql.rs` with `std::sync::LazyLock<Regex>`
@@ -743,7 +743,8 @@ Rules:
 - [ ] add regression tests ensuring regex match behavior and parse output remain identical
 
 #### Phase B3 — SQLite bulk transaction and statement tuning
-- [ ] replace repeated dynamic SQL string execution in batch replace paths (`packages/atlas-store-sqlite`) with cached prepared statements
+- [ ] replace repeated dynamic `conn.execute` in `packages/atlas-store-sqlite/src/store/mutation.rs` (`do_replace_file_graph`) with prepared statements or `conn.prepare_cached`, eliminating 161k+ redundant `sqlite3_prepare_v2` parsing calls across nodes and edges
+- [ ] pre-serialize default `RepoProvenance` in `do_replace_file_graph` and eliminate per-node/per-edge `extra_json` map cloning in `upsert_repo_provenance_json`
 - [ ] tune build-time SQLite PRAGMAs (`synchronous = NORMAL`, `temp_store = MEMORY`, `cache_size = -64000`) for the full build pipeline transaction
 - [ ] verify index insertion throughput and ensure WAL checkpointing is fast and consistent
 

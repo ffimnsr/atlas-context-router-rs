@@ -1,6 +1,17 @@
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
+
 use tree_sitter::{Language, Node, Query, QueryCursor, StreamingIterator};
 
 use crate::ast_helpers::node_text;
+
+type StaticQueryKey = (Language, &'static str);
+
+static STATIC_QUERY_CACHE: OnceLock<RwLock<HashMap<StaticQueryKey, Arc<Query>>>> = OnceLock::new();
+
+fn static_query_cache() -> &'static RwLock<HashMap<StaticQueryKey, Arc<Query>>> {
+    STATIC_QUERY_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
 
 #[derive(Clone, Debug)]
 pub struct QueryCapture<'tree> {
@@ -46,9 +57,30 @@ pub fn compile_static_query(
     language: Language,
     language_name: &str,
     query_text: &'static str,
-) -> Result<Query, String> {
-    compile_query(language, query_text)
-        .map_err(|err| format!("{language_name} query compile failed: {err}"))
+) -> Result<Arc<Query>, String> {
+    let cache = static_query_cache();
+    let key = (language.clone(), query_text);
+    {
+        let guard = cache
+            .read()
+            .map_err(|e| format!("static query cache read lock poisoned: {e}"))?;
+        if let Some(query) = guard.get(&key) {
+            return Ok(Arc::clone(query));
+        }
+    }
+
+    let mut guard = cache
+        .write()
+        .map_err(|e| format!("static query cache write lock poisoned: {e}"))?;
+    if let Some(query) = guard.get(&key) {
+        return Ok(Arc::clone(query));
+    }
+
+    let query = compile_query(language, query_text)
+        .map_err(|err| format!("{language_name} query compile failed: {err}"))?;
+    let query_arc = Arc::new(query);
+    guard.insert(key, Arc::clone(&query_arc));
+    Ok(query_arc)
 }
 
 pub fn sort_captures_by_byte_range(captures: &mut [QueryCapture<'_>]) {
@@ -243,5 +275,74 @@ mod tests {
                     && read_capture_text(capture, source).contains("fn helper")
             })
         }));
+    }
+
+    #[test]
+    fn static_query_cache_caches_and_reuses_query() {
+        let language: Language = tree_sitter_rust::LANGUAGE.into();
+        let q1 = compile_static_query(
+            language.clone(),
+            "rust",
+            include_str!("../queries/rust.scm"),
+        )
+        .expect("first compile should succeed");
+        let q2 = compile_static_query(language, "rust", include_str!("../queries/rust.scm"))
+            .expect("second compile should succeed");
+
+        assert!(
+            Arc::ptr_eq(&q1, &q2),
+            "compile_static_query must return the identical Arc pointer from cache"
+        );
+    }
+
+    #[test]
+    fn static_query_cache_concurrent_access_is_thread_safe() {
+        use std::thread;
+
+        const THREADS: usize = 16;
+        let mut handles = Vec::with_capacity(THREADS);
+
+        for _ in 0..THREADS {
+            let handle = thread::spawn(|| {
+                let language: Language = tree_sitter_rust::LANGUAGE.into();
+                let query = compile_static_query(
+                    language.clone(),
+                    "rust",
+                    include_str!("../queries/rust.scm"),
+                )
+                .expect("query should compile");
+
+                let source = b"fn concurrent_test() {}";
+                let mut parser = tree_sitter::Parser::new();
+                parser
+                    .set_language(&language)
+                    .expect("tree-sitter-rust grammar failed to load");
+                let tree = parser
+                    .parse(source.as_slice(), None)
+                    .expect("fixture parses");
+                let matches = run_query(&query, tree.root_node(), source);
+
+                assert!(matches.iter().any(|group| {
+                    group.captures.iter().any(|capture| {
+                        capture.name == "atlas.definition.function"
+                            && read_capture_text(capture, source).contains("fn concurrent_test")
+                    })
+                }));
+                query
+            });
+            handles.push(handle);
+        }
+
+        let first = handles
+            .remove(0)
+            .join()
+            .expect("thread should join successfully");
+        for handle in handles {
+            let next = handle.join().expect("thread should join successfully");
+            assert!(
+                Arc::ptr_eq(&first, &next),
+                "all concurrent worker threads must share the exact same Arc<Query> instance"
+            );
+        }
     }
 }
