@@ -2,7 +2,9 @@
 
 use atlas_fuzz::{SupportedPathKind, hash_bytes, source_seed_case_from_bytes};
 use atlas_parser::ParserRegistry;
-use atlas_parser::ast_helpers::{end_line, field_text, find_all, has_ancestor_kind, node_text, start_line};
+use atlas_parser::ast_helpers::{
+    end_line, field_text, find_all, has_ancestor_kind, node_text, start_line,
+};
 use libfuzzer_sys::fuzz_target;
 use tree_sitter::{Node, Tree};
 
@@ -94,23 +96,66 @@ fn walk_node(node: Node<'_>, source: &[u8], ancestor_kind: &str) {
 fn relevant_kinds(path_kind: SupportedPathKind) -> &'static [&'static str] {
     match path_kind {
         SupportedPathKind::Rust => &["function_item", "struct_item", "impl_item", "identifier"],
-        SupportedPathKind::Go => &["function_declaration", "method_declaration", "type_declaration", "identifier"],
-        SupportedPathKind::Python => &["function_definition", "class_definition", "parameters", "identifier"],
-        SupportedPathKind::JavaScript | SupportedPathKind::TypeScript => {
-            &["function_declaration", "class_declaration", "method_definition", "identifier"]
-        }
+        SupportedPathKind::Go => &[
+            "function_declaration",
+            "method_declaration",
+            "type_declaration",
+            "identifier",
+        ],
+        SupportedPathKind::Python => &[
+            "function_definition",
+            "class_definition",
+            "parameters",
+            "identifier",
+        ],
+        SupportedPathKind::JavaScript | SupportedPathKind::TypeScript => &[
+            "function_declaration",
+            "class_declaration",
+            "method_definition",
+            "identifier",
+        ],
         SupportedPathKind::Json => &["object", "array", "pair", "string"],
         SupportedPathKind::Toml => &["document", "pair", "bare_key", "string"],
         SupportedPathKind::Html => &["element", "start_tag", "attribute", "text"],
         SupportedPathKind::Css => &["stylesheet", "rule_set", "declaration", "identifier"],
         SupportedPathKind::Bash => &["program", "function_definition", "command", "word"],
         SupportedPathKind::Markdown => &["document", "section", "atx_heading", "paragraph"],
-        SupportedPathKind::Java => &["class_declaration", "method_declaration", "field_declaration", "identifier"],
-        SupportedPathKind::CSharp => &["class_declaration", "method_declaration", "property_declaration", "identifier"],
-        SupportedPathKind::Php => &["program", "function_definition", "class_declaration", "name"],
-        SupportedPathKind::C => &["translation_unit", "function_definition", "declaration", "identifier"],
-        SupportedPathKind::Cpp => &["translation_unit", "function_definition", "class_specifier", "identifier"],
-        SupportedPathKind::Scala => &["compilation_unit", "function_definition", "class_definition", "identifier"],
+        SupportedPathKind::Java => &[
+            "class_declaration",
+            "method_declaration",
+            "field_declaration",
+            "identifier",
+        ],
+        SupportedPathKind::CSharp => &[
+            "class_declaration",
+            "method_declaration",
+            "property_declaration",
+            "identifier",
+        ],
+        SupportedPathKind::Php => &[
+            "program",
+            "function_definition",
+            "class_declaration",
+            "name",
+        ],
+        SupportedPathKind::C => &[
+            "translation_unit",
+            "function_definition",
+            "declaration",
+            "identifier",
+        ],
+        SupportedPathKind::Cpp => &[
+            "translation_unit",
+            "function_definition",
+            "class_specifier",
+            "identifier",
+        ],
+        SupportedPathKind::Scala => &[
+            "compilation_unit",
+            "function_definition",
+            "class_definition",
+            "identifier",
+        ],
         SupportedPathKind::Ruby => &["program", "method", "class", "identifier"],
     }
 }

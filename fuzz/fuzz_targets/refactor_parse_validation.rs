@@ -47,7 +47,12 @@ fuzz_target!(|case: RefactorValidationCase| {
                 "refactor validation returned an outcome for unregistered path `{path}`"
             );
             std::hint::black_box(outcome.tree_has_error);
-            std::hint::black_box(outcome.parsed_file.as_ref().map(|parsed| parsed.path.as_str()));
+            std::hint::black_box(
+                outcome
+                    .parsed_file
+                    .as_ref()
+                    .map(|parsed| parsed.path.as_str()),
+            );
             for warning in &outcome.validation.warnings {
                 std::hint::black_box(warning.chars().count());
             }

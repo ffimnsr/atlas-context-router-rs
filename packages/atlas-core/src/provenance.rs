@@ -1,6 +1,6 @@
 //! Edge provenance labels and multi-site evidence.
 //!
-//! Labels are derived at read time from the existing [`atlas_core::Edge`]
+//! Labels are derived at read time from the existing [`crate::Edge`]
 //! `confidence` and `confidence_tier` fields. No schema column is added and no
 //! stored tier string is rewritten, so the derivation stays reversible and the
 //! existing ranking inputs remain authoritative.

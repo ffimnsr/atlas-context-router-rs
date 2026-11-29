@@ -23,7 +23,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    assert_eq!(parsed.path, rel_path, "ParsedFile.path must echo input path");
+    assert_eq!(
+        parsed.path, rel_path,
+        "ParsedFile.path must echo input path"
+    );
 
     if let Some(size) = parsed.size {
         assert_eq!(
@@ -88,8 +91,7 @@ fn duplicate_qn_advisory(parsed: &atlas_core::ParsedFile) -> Vec<(String, usize)
 
     counts
         .into_iter()
-        .filter_map(|(qualified_name, count)| {
-            (count > 1).then(|| (qualified_name.to_owned(), count))
-        })
+        .filter(|&(_, count)| count > 1)
+        .map(|(qualified_name, count)| (qualified_name.to_owned(), count))
         .collect()
 }

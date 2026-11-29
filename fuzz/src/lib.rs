@@ -178,7 +178,9 @@ pub fn regex_case_from_bytes(data: &[u8]) -> Option<RegexCase> {
 }
 
 pub fn split_once_bytes<'a>(haystack: &'a [u8], needle: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
-    let index = haystack.windows(needle.len()).position(|window| window == needle)?;
+    let index = haystack
+        .windows(needle.len())
+        .position(|window| window == needle)?;
     Some((&haystack[..index], &haystack[index + needle.len()..]))
 }
 

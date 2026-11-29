@@ -89,7 +89,10 @@ fuzz_target!(|data: &[u8]| {
                 cache.evict(rel_path);
                 detached_trees.remove(rel_path);
             }
-            CacheOp::RenameKey { old_path_kind, new_path_kind } => {
+            CacheOp::RenameKey {
+                old_path_kind,
+                new_path_kind,
+            } => {
                 let old_rel_path = old_path_kind.rel_path();
                 let new_rel_path = new_path_kind.rel_path();
 
@@ -110,7 +113,8 @@ fuzz_target!(|data: &[u8]| {
 });
 
 fn stateful_cache_case_from_bytes(data: &[u8]) -> Option<StatefulCacheCase> {
-    parse_tree_cache_seed(data).or_else(|| StatefulCacheCase::arbitrary(&mut Unstructured::new(data)).ok())
+    parse_tree_cache_seed(data)
+        .or_else(|| StatefulCacheCase::arbitrary(&mut Unstructured::new(data)).ok())
 }
 
 fn parse_tree_cache_seed(data: &[u8]) -> Option<StatefulCacheCase> {
@@ -158,9 +162,32 @@ mod tests {
 
         let case = parse_tree_cache_seed(seed.as_bytes()).expect("seed should decode");
         assert_eq!(case.ops.len(), 4);
-        assert!(matches!(case.ops[0], CacheOp::Parse { path_kind: SupportedPathKind::Json, .. }));
-        assert!(matches!(case.ops[1], CacheOp::ReparseWithOldTree { path_kind: SupportedPathKind::Json, .. }));
-        assert!(matches!(case.ops[2], CacheOp::Remove { path_kind: SupportedPathKind::Json }));
-        assert!(matches!(case.ops[3], CacheOp::Insert { path_kind: SupportedPathKind::Json, .. }));
+        assert!(matches!(
+            case.ops[0],
+            CacheOp::Parse {
+                path_kind: SupportedPathKind::Json,
+                ..
+            }
+        ));
+        assert!(matches!(
+            case.ops[1],
+            CacheOp::ReparseWithOldTree {
+                path_kind: SupportedPathKind::Json,
+                ..
+            }
+        ));
+        assert!(matches!(
+            case.ops[2],
+            CacheOp::Remove {
+                path_kind: SupportedPathKind::Json
+            }
+        ));
+        assert!(matches!(
+            case.ops[3],
+            CacheOp::Insert {
+                path_kind: SupportedPathKind::Json,
+                ..
+            }
+        ));
     }
 }

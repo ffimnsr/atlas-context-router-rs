@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-adapters"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "anyhow",
  "atlas-contentstore",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-contentstore"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "atlas-core",
  "atlas-db-utils",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-contextsave"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "atlas-contentstore",
  "atlas-core",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-core"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "serde",
  "serde_json",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-db-utils"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "atlas-core",
  "rusqlite",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-engine"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "anyhow",
  "atlas-adapters",
@@ -171,14 +171,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-metrics"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "atlas-parser"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "anyhow",
  "atlas-core",
@@ -191,23 +191,30 @@ dependencies = [
  "toml",
  "tracing",
  "tree-sitter",
+ "tree-sitter-bash",
  "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
  "tree-sitter-css",
  "tree-sitter-go",
  "tree-sitter-html",
+ "tree-sitter-java",
  "tree-sitter-javascript",
  "tree-sitter-json",
  "tree-sitter-loader",
  "tree-sitter-md",
+ "tree-sitter-php",
  "tree-sitter-python",
+ "tree-sitter-ruby",
  "tree-sitter-rust",
+ "tree-sitter-scala",
  "tree-sitter-typescript",
  "wait-timeout",
 ]
 
 [[package]]
 name = "atlas-refactor"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "atlas-core",
  "atlas-parser",
@@ -222,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-repo"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "anyhow",
  "atlas-core",
@@ -238,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-search"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "anyhow",
  "atlas-core",
@@ -257,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-session"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "atlas-core",
  "atlas-db-utils",
@@ -275,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-store-markdown"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "fs2",
  "sha2",
@@ -285,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-store-sqlite"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "anyhow",
  "atlas-core",
@@ -304,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-token-count"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "anyhow",
  "atlas-tokenizer",
@@ -313,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-tokenizer"
-version = "1.7.15"
+version = "1.7.16"
 dependencies = [
  "base64 0.22.1",
  "fancy-regex",

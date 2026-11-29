@@ -124,7 +124,8 @@ fn run_working_tree_case(case: &UpdateGraphCase) {
             budget: BuildRunBudget::default(),
             source_repo_id: None,
             namespace_qualified_names: false,
-        external_parsers: vec![],
+            external_parsers: vec![],
+            ..Default::default()
         },
     )
     .expect("working-tree update must stay bounded for benign malformed input");
@@ -132,7 +133,9 @@ fn run_working_tree_case(case: &UpdateGraphCase) {
     let store = Store::open(&fixture.db_path).expect("open store after working-tree update");
     for deleted_path in &fixture.log.deleted_paths {
         assert_eq!(
-            store.file_hash(deleted_path).expect("read deleted file hash"),
+            store
+                .file_hash(deleted_path)
+                .expect("read deleted file hash"),
             None,
             "deleted path must not remain indexed"
         );
@@ -147,7 +150,9 @@ fn run_working_tree_case(case: &UpdateGraphCase) {
 
     for renamed in &fixture.log.renamed_paths {
         assert_eq!(
-            store.file_hash(&renamed.old_path).expect("read renamed old hash"),
+            store
+                .file_hash(&renamed.old_path)
+                .expect("read renamed old hash"),
             None,
             "renamed old path must not remain indexed"
         );
@@ -196,7 +201,8 @@ fn run_explicit_file_case(case: &UpdateGraphCase) {
             budget: BuildRunBudget::default(),
             source_repo_id: None,
             namespace_qualified_names: false,
-        external_parsers: vec![],
+            external_parsers: vec![],
+            ..Default::default()
         },
     )
     .expect("explicit-file update must stay bounded for benign malformed input");
@@ -218,7 +224,10 @@ fn run_explicit_file_case(case: &UpdateGraphCase) {
     for live in fixture.live_files.values() {
         if live.path_kind.is_supported() && explicit_paths.contains(&live.path) {
             assert!(
-                store.file_hash(&live.path).expect("read explicit live file hash").is_some(),
+                store
+                    .file_hash(&live.path)
+                    .expect("read explicit live file hash")
+                    .is_some(),
                 "supported explicit path must remain indexed after update"
             );
         }
@@ -244,7 +253,11 @@ fn prepare_fixture(case: &UpdateGraphCase) -> Fixture {
     for live in live_files.values() {
         let abs_path = repo_root.join(&live.path);
         if !abs_path.exists() {
-            write_file(repo_root.as_ref(), &live.path, default_source(live.path_kind));
+            write_file(
+                repo_root.as_ref(),
+                &live.path,
+                default_source(live.path_kind),
+            );
         }
     }
 
@@ -262,7 +275,8 @@ fn prepare_fixture(case: &UpdateGraphCase) -> Fixture {
             budget: BuildRunBudget::default(),
             source_repo_id: None,
             namespace_qualified_names: false,
-        external_parsers: vec![],
+            external_parsers: vec![],
+            ..Default::default()
         },
     )
     .expect("initial build must succeed");
@@ -291,7 +305,10 @@ fn build_initial_file_map(case: &UpdateGraphCase) -> BTreeMap<u8, LiveFile> {
         );
     }
 
-    if !live_files.values().any(|live| live.path_kind.is_supported()) {
+    if !live_files
+        .values()
+        .any(|live| live.path_kind.is_supported())
+    {
         live_files.insert(
             SEED_SLOT,
             LiveFile {
@@ -350,7 +367,10 @@ fn apply_mutations(
                     log.deleted_paths.insert(live.path);
                 }
             }
-            FileMutation::Rename { slot, new_path_kind } => {
+            FileMutation::Rename {
+                slot,
+                new_path_kind,
+            } => {
                 let slot = normalize_slot(*slot);
                 let Some(live) = live_files.get_mut(&slot) else {
                     continue;
@@ -380,7 +400,8 @@ fn apply_mutations(
 }
 
 fn explicit_update_paths(live_files: &BTreeMap<u8, LiveFile>, log: &MutationLog) -> Vec<String> {
-    let current_paths: BTreeSet<&str> = live_files.values().map(|live| live.path.as_str()).collect();
+    let current_paths: BTreeSet<&str> =
+        live_files.values().map(|live| live.path.as_str()).collect();
     let mut paths: Vec<String> = log
         .explicit_candidate_paths
         .iter()
@@ -389,7 +410,9 @@ fn explicit_update_paths(live_files: &BTreeMap<u8, LiveFile>, log: &MutationLog)
         .collect();
 
     if paths.is_empty()
-        && let Some(seed) = live_files.values().find(|live| live.path_kind.is_supported())
+        && let Some(seed) = live_files
+            .values()
+            .find(|live| live.path_kind.is_supported())
     {
         paths.push(seed.path.clone());
     }
@@ -497,10 +520,10 @@ fn default_source(path_kind: UpdatePathKind) -> Vec<u8> {
             b"class Seed { void SeedFn() {} }\n".to_vec()
         }
         UpdatePathKind::Supported(SupportedPathKind::Php) => b"<?php function seed() {}\n".to_vec(),
-        UpdatePathKind::Supported(SupportedPathKind::C) => b"int seed(void) { return 0; }\n".to_vec(),
-        UpdatePathKind::Supported(SupportedPathKind::Cpp) => {
-            b"int seed() { return 0; }\n".to_vec()
+        UpdatePathKind::Supported(SupportedPathKind::C) => {
+            b"int seed(void) { return 0; }\n".to_vec()
         }
+        UpdatePathKind::Supported(SupportedPathKind::Cpp) => b"int seed() { return 0; }\n".to_vec(),
         UpdatePathKind::Supported(SupportedPathKind::Scala) => {
             b"object Seed { def seed(): Unit = {} }\n".to_vec()
         }
