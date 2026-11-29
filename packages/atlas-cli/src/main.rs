@@ -19,6 +19,9 @@ use atlas_core::user_facing_error_message;
 use clap::Parser;
 use cli::{Cli, Command};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     panic_hook::install();
 

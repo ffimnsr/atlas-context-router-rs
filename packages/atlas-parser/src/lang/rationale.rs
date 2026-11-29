@@ -70,9 +70,13 @@ fn attach_rationale_from_source(file: &mut ParsedFile, source: &[u8]) {
             })
             .collect();
         if !rationale.is_empty() {
-            let mut extra = node.extra_json.as_object().cloned().unwrap_or_default();
-            extra.insert("rationale".to_owned(), Value::Array(rationale));
-            node.extra_json = Value::Object(extra);
+            if let Some(extra) = node.extra_json.as_object_mut() {
+                extra.insert("rationale".to_owned(), Value::Array(rationale));
+            } else {
+                let mut extra = serde_json::Map::new();
+                extra.insert("rationale".to_owned(), Value::Array(rationale));
+                node.extra_json = Value::Object(extra);
+            }
         }
     }
 }

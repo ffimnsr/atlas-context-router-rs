@@ -477,17 +477,19 @@ fn visit_class_with_decorators(
     let bases = python_class_bases(node, ctx.source);
     let mut extra = decorator_extra_json(decorators);
     if !bases.is_empty() {
-        let mut object = extra.as_object().cloned().unwrap_or_default();
-        object.insert(
-            "bases".to_owned(),
-            serde_json::Value::Array(
-                bases
-                    .iter()
-                    .map(|base| serde_json::json!({ "name": base, "kind": "extends" }))
-                    .collect(),
-            ),
+        let bases_arr = serde_json::Value::Array(
+            bases
+                .iter()
+                .map(|base| serde_json::json!({ "name": base, "kind": "extends" }))
+                .collect(),
         );
-        extra = serde_json::Value::Object(object);
+        if let Some(object) = extra.as_object_mut() {
+            object.insert("bases".to_owned(), bases_arr);
+        } else {
+            let mut object = serde_json::Map::new();
+            object.insert("bases".to_owned(), bases_arr);
+            extra = serde_json::Value::Object(object);
+        }
     }
 
     nodes.push(Node {

@@ -547,12 +547,22 @@ fn record_default_export(node: TsNode<'_>, ctx: &ParseContext<'_>, nodes: &mut [
     let Some(file) = nodes.iter_mut().find(|node| node.kind == NodeKind::File) else {
         return;
     };
-    let mut extra = file.extra_json.as_object().cloned().unwrap_or_default();
-    extra.insert(
-        "default_export".to_owned(),
-        serde_json::Value::String(name.to_owned()),
-    );
-    file.extra_json = serde_json::Value::Object(extra);
+    match &mut file.extra_json {
+        serde_json::Value::Object(map) => {
+            map.insert(
+                "default_export".to_owned(),
+                serde_json::Value::String(name.to_owned()),
+            );
+        }
+        _ => {
+            let mut map = serde_json::Map::new();
+            map.insert(
+                "default_export".to_owned(),
+                serde_json::Value::String(name.to_owned()),
+            );
+            file.extra_json = serde_json::Value::Object(map);
+        }
+    }
 }
 
 /// Record `export { a, b as c } from './x'` so import resolution can follow

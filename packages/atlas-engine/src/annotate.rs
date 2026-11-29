@@ -48,20 +48,18 @@ pub(crate) fn annotate_parsed_file_repo(
     let provenance_json = serde_json::to_value(&repo_provenance).unwrap_or(Value::Null);
 
     for node in &mut parsed_file.nodes {
-        let mut extra = node.extra_json.as_object().cloned().unwrap_or_default();
+        let extra = ensure_object_mut(&mut node.extra_json);
         extra.insert("repo_id".to_owned(), repo_id_json.clone());
         extra.insert("repo_root".to_owned(), repo_root_json.clone());
         extra.insert("repo_provenance".to_owned(), provenance_json.clone());
-        node.extra_json = Value::Object(extra);
         node.repo_provenance = Some(repo_provenance.clone());
     }
 
     for edge in &mut parsed_file.edges {
-        let mut extra = edge.extra_json.as_object().cloned().unwrap_or_default();
+        let extra = ensure_object_mut(&mut edge.extra_json);
         extra.insert("repo_id".to_owned(), repo_id_json.clone());
         extra.insert("repo_root".to_owned(), repo_root_json.clone());
         extra.insert("repo_provenance".to_owned(), provenance_json.clone());
-        edge.extra_json = Value::Object(extra);
         edge.repo_provenance = Some(repo_provenance.clone());
     }
 }
@@ -69,6 +67,13 @@ pub(crate) fn annotate_parsed_file_repo(
 /// Attach package-owner metadata to every node in `parsed_file`.
 ///
 /// No-op when `owner` is `None`.
+fn ensure_object_mut(value: &mut Value) -> &mut serde_json::Map<String, Value> {
+    if !value.is_object() {
+        *value = Value::Object(serde_json::Map::new());
+    }
+    value.as_object_mut().expect("value is an object")
+}
+
 pub(crate) fn annotate_parsed_file_owner(
     parsed_file: &mut ParsedFile,
     owner: Option<&PackageOwner>,
@@ -76,22 +81,27 @@ pub(crate) fn annotate_parsed_file_owner(
     let Some(owner) = owner else {
         return;
     };
+    let owner_id_json = Value::String(owner.owner_id.clone());
+    let owner_kind_json = Value::String(owner.kind.as_str().to_owned());
+    let owner_root_json = Value::String(owner.root.clone());
+    let owner_manifest_path_json = Value::String(owner.manifest_path.clone());
+    let owner_name_json = owner
+        .package_name
+        .as_ref()
+        .map(|name| Value::String(name.clone()));
+
     for node in &mut parsed_file.nodes {
-        let mut extra = node.extra_json.as_object().cloned().unwrap_or_default();
-        extra.insert("owner_id".to_owned(), Value::String(owner.owner_id.clone()));
-        extra.insert(
-            "owner_kind".to_owned(),
-            Value::String(owner.kind.as_str().to_owned()),
-        );
-        extra.insert("owner_root".to_owned(), Value::String(owner.root.clone()));
+        let extra = ensure_object_mut(&mut node.extra_json);
+        extra.insert("owner_id".to_owned(), owner_id_json.clone());
+        extra.insert("owner_kind".to_owned(), owner_kind_json.clone());
+        extra.insert("owner_root".to_owned(), owner_root_json.clone());
         extra.insert(
             "owner_manifest_path".to_owned(),
-            Value::String(owner.manifest_path.clone()),
+            owner_manifest_path_json.clone(),
         );
-        if let Some(package_name) = &owner.package_name {
-            extra.insert("owner_name".to_owned(), Value::String(package_name.clone()));
+        if let Some(name_json) = &owner_name_json {
+            extra.insert("owner_name".to_owned(), name_json.clone());
         }
-        node.extra_json = Value::Object(extra);
     }
 }
 

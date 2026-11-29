@@ -424,8 +424,17 @@ fn language_for_path(path: &str) -> &'static str {
     if path.ends_with(".rs") { "rust" } else { "" }
 }
 
+fn ensure_object_mut(
+    value: &mut serde_json::Value,
+) -> &mut serde_json::Map<String, serde_json::Value> {
+    if !value.is_object() {
+        *value = serde_json::Value::Object(serde_json::Map::new());
+    }
+    value.as_object_mut().expect("value is an object")
+}
+
 fn write_reachability(edge: &mut Edge, status: Option<ReachabilityStatus>) {
-    let mut extra = edge.extra_json.as_object().cloned().unwrap_or_default();
+    let extra = ensure_object_mut(&mut edge.extra_json);
     extra.remove("reachability");
     match status {
         Some(status) => {
@@ -439,17 +448,15 @@ fn write_reachability(edge: &mut Edge, status: Option<ReachabilityStatus>) {
             extra.remove("reachability");
         }
     }
-    edge.extra_json = serde_json::Value::Object(extra);
 }
 
 fn reject_weak_edge(edge: &mut Edge, meta: &CallMeta) {
     edge.target_qn = meta.callee_name.clone();
     edge.confidence_tier = None;
     edge.confidence = 0.0;
-    let mut extra = edge.extra_json.as_object().cloned().unwrap_or_default();
+    let extra = ensure_object_mut(&mut edge.extra_json);
     extra.remove("reachability");
     extra.insert("unresolved".to_owned(), serde_json::Value::Bool(true));
-    edge.extra_json = serde_json::Value::Object(extra);
 }
 
 #[derive(Clone)]
@@ -503,7 +510,7 @@ fn annotate_cross_repo_edge(edge: &mut Edge, source_repo_id: &str, target_node: 
     let target_repo_id = node_repo_id(target_node)
         .unwrap_or(source_repo_id)
         .to_owned();
-    let mut extra = edge.extra_json.as_object().cloned().unwrap_or_default();
+    let extra = ensure_object_mut(&mut edge.extra_json);
     extra.insert(
         "source_repo".to_owned(),
         serde_json::Value::String(source_repo_id.to_owned()),
@@ -525,7 +532,6 @@ fn annotate_cross_repo_edge(edge: &mut Edge, source_repo_id: &str, target_node: 
         "confidence_tier_label".to_owned(),
         serde_json::Value::String(tier.to_owned()),
     );
-    edge.extra_json = serde_json::Value::Object(extra);
 }
 
 fn mark_unresolved_cross_repo_edge(
@@ -543,7 +549,7 @@ fn mark_unresolved_cross_repo_edge(
     if !has_external_binding || ctx.allowed_repo_ids.len() <= 1 {
         return;
     }
-    let mut extra = edge.extra_json.as_object().cloned().unwrap_or_default();
+    let extra = ensure_object_mut(&mut edge.extra_json);
     extra.insert(
         "source_repo".to_owned(),
         serde_json::Value::String(ctx.source_repo_id.to_owned()),
@@ -564,7 +570,6 @@ fn mark_unresolved_cross_repo_edge(
         "allowed_target_repos".to_owned(),
         serde_json::json!(ctx.allowed_repo_ids),
     );
-    edge.extra_json = serde_json::Value::Object(extra);
 }
 
 fn resolve_import_target(

@@ -749,9 +749,9 @@ Rules:
 - [x] verify index insertion throughput and ensure WAL checkpointing is fast and consistent
 
 #### Phase B4 — AST allocations and allocator optimization
-- [ ] audit and eliminate redundant `IndexMap<String, Value>` clones in `atlas_core::Node` construction during AST visitor emission
-- [ ] evaluate and benchmark `mimalloc` / `jemalloc` global allocator against glibc malloc under Rayon concurrency on release builds
-- [ ] gate: full `atlas build` on the repository runs in ≤ 18 seconds with all tests, clippy, and fmt passing
+- [x] audit and eliminate redundant `IndexMap<String, Value>` clones in `atlas_core::Node` construction during AST visitor emission
+- [x] evaluate and benchmark `mimalloc` / `jemalloc` global allocator against glibc malloc under Rayon concurrency on release builds
+- [x] gate: full `atlas build` on the repository runs in ≤ 18 seconds with all tests, clippy, and fmt passing
 
 ---
 
