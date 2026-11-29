@@ -93,6 +93,26 @@ impl Store {
         .map_err(|e| AtlasError::Db(e.to_string()))
     }
 
+    /// Apply performance-tuned SQLite PRAGMAs for bulk indexing/build transactions.
+    pub fn tune_for_bulk_build(&self) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        self.conn
+            .execute_batch(
+                "PRAGMA synchronous = NORMAL;\nPRAGMA temp_store = MEMORY;\nPRAGMA cache_size = -64000;",
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Explicitly checkpoint WAL frames back to the main database file.
+    pub fn wal_checkpoint(&self) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     /// Apply any migrations that have not yet been applied to this database.
     pub fn migrate(&mut self) -> Result<()> {
         self.migrate_to(LATEST_VERSION)

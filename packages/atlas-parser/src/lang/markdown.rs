@@ -2,6 +2,7 @@
 //! Grammar source: `tree-sitter-grammars/tree-sitter-markdown`.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use atlas_core::{Edge, EdgeKind, Node, NodeId, NodeKind, ParsedFile};
 use regex::Regex;
@@ -297,6 +298,11 @@ fn emit_code_block(
     edges.push(contains_edge(parent_qn, &qn, ctx.rel_path, line));
 }
 
+static INLINE_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[[^\]]+\]\(([^)\s]+)[^)]*\)").expect("inline link regex"));
+static REF_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\[[^\]]+\]:\s*(\S+)").expect("reference link regex"));
+
 fn scan_links(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
@@ -305,12 +311,10 @@ fn scan_links(
     edges: &mut Vec<Edge>,
     link_index: &mut usize,
 ) {
-    let inline_link = Regex::new(r"\[[^\]]+\]\(([^)\s]+)[^)]*\)").expect("inline link regex");
-    let ref_link = Regex::new(r"(?m)^\[[^\]]+\]:\s*(\S+)").expect("reference link regex");
     let text = node_text(node, ctx.source);
-    for capture in inline_link
+    for capture in INLINE_LINK_RE
         .captures_iter(text)
-        .chain(ref_link.captures_iter(text))
+        .chain(REF_LINK_RE.captures_iter(text))
     {
         let Some(matched) = capture.get(1) else {
             continue;
@@ -605,5 +609,16 @@ mod tests {
 
         assert_eq!(pf2.path, "README.md");
         assert!(tree2.is_some(), "markdown parse should still return a tree");
+    }
+
+    #[test]
+    fn static_link_regexes_match_inline_and_ref_links() {
+        let inline = "Check out [Atlas Docs](https://atlas.dev/docs) here.";
+        let cap = INLINE_LINK_RE.captures(inline).expect("inline match");
+        assert_eq!(cap.get(1).unwrap().as_str(), "https://atlas.dev/docs");
+
+        let reference = "[1]: https://github.com/atlas";
+        let cap_ref = REF_LINK_RE.captures(reference).expect("ref link match");
+        assert_eq!(cap_ref.get(1).unwrap().as_str(), "https://github.com/atlas");
     }
 }

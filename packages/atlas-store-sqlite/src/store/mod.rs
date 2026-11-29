@@ -14,6 +14,7 @@ mod history;
 mod lifecycle;
 mod maintenance;
 mod mutation;
+mod mutation_replace;
 mod postprocess;
 mod recovery;
 mod retrieval;

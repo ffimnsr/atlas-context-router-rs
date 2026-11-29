@@ -179,6 +179,20 @@ fn rewrite_known_path_prefixes(value: &str, mappings: &[(&str, &str)]) -> String
     value.to_owned()
 }
 
+/// Join captured rationale text for the node FTS document.
+///
+/// Rationale stays stored in `extra_json`; the flat column exists only so the
+/// external-content FTS index can match rationale-only terms.
+pub(super) fn node_rationale_text(node: &Node) -> Option<String> {
+    let entries = node.extra_json.get("rationale")?.as_array()?;
+    let text = entries
+        .iter()
+        .filter_map(|entry| entry.get("text").and_then(|value| value.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
 pub(super) fn row_to_node(row: &Row<'_>) -> rusqlite::Result<Node> {
     row_to_node_at(row, 0)
 }

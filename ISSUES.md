@@ -738,15 +738,15 @@ Rules:
 - [x] gate: full `atlas build` CPU cycles in `ts_query__perform_analysis` and `ts_query__analyze_patterns` drop to < 0.1%, cutting build wall-clock time by ≥ 40%
 
 #### Phase B2 — Parser regex compilation caching
-- [ ] replace per-call `Regex::new` in `packages/atlas-parser/src/lang/sql.rs` with `std::sync::LazyLock<Regex>`
-- [ ] replace per-call `Regex::new` in `packages/atlas-parser/src/lang/csharp.rs` and `packages/atlas-parser/src/lang/markdown.rs` with `std::sync::LazyLock<Regex>`
-- [ ] add regression tests ensuring regex match behavior and parse output remain identical
+- [x] replace per-call `Regex::new` in `packages/atlas-parser/src/lang/sql.rs` with `std::sync::LazyLock<Regex>`
+- [x] replace per-call `Regex::new` in `packages/atlas-parser/src/lang/csharp.rs` and `packages/atlas-parser/src/lang/markdown.rs` with `std::sync::LazyLock<Regex>`
+- [x] add regression tests ensuring regex match behavior and parse output remain identical
 
 #### Phase B3 — SQLite bulk transaction and statement tuning
-- [ ] replace repeated dynamic `conn.execute` in `packages/atlas-store-sqlite/src/store/mutation.rs` (`do_replace_file_graph`) with prepared statements or `conn.prepare_cached`, eliminating 161k+ redundant `sqlite3_prepare_v2` parsing calls across nodes and edges
-- [ ] pre-serialize default `RepoProvenance` in `do_replace_file_graph` and eliminate per-node/per-edge `extra_json` map cloning in `upsert_repo_provenance_json`
-- [ ] tune build-time SQLite PRAGMAs (`synchronous = NORMAL`, `temp_store = MEMORY`, `cache_size = -64000`) for the full build pipeline transaction
-- [ ] verify index insertion throughput and ensure WAL checkpointing is fast and consistent
+- [x] replace repeated dynamic `conn.execute` in `packages/atlas-store-sqlite/src/store/mutation.rs` (`do_replace_file_graph`) with prepared statements or `conn.prepare_cached`, eliminating 161k+ redundant `sqlite3_prepare_v2` parsing calls across nodes and edges
+- [x] pre-serialize default `RepoProvenance` in `do_replace_file_graph` and eliminate per-node/per-edge `extra_json` map cloning in `upsert_repo_provenance_json`
+- [x] tune build-time SQLite PRAGMAs (`synchronous = NORMAL`, `temp_store = MEMORY`, `cache_size = -64000`) for the full build pipeline transaction
+- [x] verify index insertion throughput and ensure WAL checkpointing is fast and consistent
 
 #### Phase B4 — AST allocations and allocator optimization
 - [ ] audit and eliminate redundant `IndexMap<String, Value>` clones in `atlas_core::Node` construction during AST visitor emission

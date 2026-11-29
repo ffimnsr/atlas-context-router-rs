@@ -2,6 +2,7 @@
 //! Grammar source: `tree-sitter/tree-sitter-c-sharp`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use atlas_core::{Edge, EdgeKind, Node, NodeId, NodeKind, ParsedFile};
 use regex::Regex;
@@ -488,6 +489,9 @@ fn emit_using(
     ));
 }
 
+static ATTRIBUTE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_.]*").expect("valid attribute regex"));
+
 fn emit_attributes(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
@@ -496,13 +500,12 @@ fn emit_attributes(
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
 ) {
-    let regex = Regex::new(r"[A-Za-z_][A-Za-z0-9_.]*").expect("valid attribute regex");
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         if child.kind() != "attribute_list" {
             continue;
         }
-        for capture in regex.find_iter(node_text(child, ctx.source)) {
+        for capture in ATTRIBUTE_RE.find_iter(node_text(child, ctx.source)) {
             let name = capture.as_str();
             if matches!(name, "assembly" | "module" | "return") {
                 continue;
@@ -670,5 +673,13 @@ mod tests {
     fn bundled_query_validates() {
         let language: tree_sitter::Language = tree_sitter_c_sharp::LANGUAGE.into();
         validate_query(&language).expect("csharp query should validate");
+    }
+
+    #[test]
+    fn static_attribute_regex_matches_and_reuses() {
+        let text = "[Serializable]\n[Route(\"api/v1\")]\npublic class Controller {}";
+        let matches: Vec<&str> = ATTRIBUTE_RE.find_iter(text).map(|m| m.as_str()).collect();
+        assert!(matches.contains(&"Serializable"));
+        assert!(matches.contains(&"Route"));
     }
 }

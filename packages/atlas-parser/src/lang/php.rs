@@ -2,6 +2,7 @@
 //! Grammar source: `tree-sitter/tree-sitter-php`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use atlas_core::{Edge, EdgeKind, Node, NodeId, NodeKind, ParsedFile};
 use regex::Regex;
@@ -528,6 +529,9 @@ fn emit_use(
     }
 }
 
+static ATTRIBUTE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z_\\][A-Za-z0-9_\\]*").expect("valid php attribute regex"));
+
 fn emit_attributes(
     node: TsNode<'_>,
     ctx: &ParseContext<'_>,
@@ -536,13 +540,12 @@ fn emit_attributes(
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
 ) {
-    let regex = Regex::new(r"[A-Za-z_\\][A-Za-z0-9_\\]*").expect("valid php attribute regex");
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         if child.kind() != "attribute_list" {
             continue;
         }
-        for capture in regex.find_iter(node_text(child, ctx.source)) {
+        for capture in ATTRIBUTE_RE.find_iter(node_text(child, ctx.source)) {
             let name = capture.as_str();
             if name == "Attribute" {
                 continue;
