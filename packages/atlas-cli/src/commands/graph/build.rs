@@ -167,6 +167,7 @@ pub fn run_build(cli: &Cli) -> Result<()> {
             let _ = store.begin_build_for_repo(&source_repo_id, repo_root_path.as_str());
         }
 
+        let progress = super::GraphBuildProgress::new(!cli.json);
         let build_result = build_graph(
             repo_root_path.as_path(),
             &db_path,
@@ -180,8 +181,10 @@ pub fn run_build(cli: &Cli) -> Result<()> {
                 external_parsers: config.parsers.external.clone(),
                 extension_language: config.parsers.extension_language.clone(),
                 backup: super::backup_policy(&config, no_backup),
+                progress: Some(progress.callback()),
             },
         );
+        progress.finish();
 
         if !dry_run && let Ok(store) = Store::open(&db_path) {
             match &build_result {
@@ -499,6 +502,7 @@ fn run_registered_builds(
         if !dry_run && let Ok(store) = Store::open(db_path) {
             let _ = store.begin_build_for_repo(&registration.repo_id, registration.root.as_str());
         }
+        let progress = super::GraphBuildProgress::new(!cli.json);
         let result = build_graph(
             registration.root.as_path(),
             db_path,
@@ -513,8 +517,10 @@ fn run_registered_builds(
                 external_parsers: config.parsers.external.clone(),
                 extension_language: config.parsers.extension_language.clone(),
                 backup: super::backup_policy(config, no_backup),
+                progress: Some(progress.callback()),
             },
         );
+        progress.finish();
         match result {
             Ok(summary) => {
                 if !dry_run && let Ok(store) = Store::open(db_path) {

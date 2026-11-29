@@ -49,6 +49,7 @@ fn build(dir: &TempDir) -> (atlas_store_sqlite::Store, crate::BuildSummary) {
             external_parsers: Vec::new(),
             extension_language: BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();

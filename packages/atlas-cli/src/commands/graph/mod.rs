@@ -1,5 +1,7 @@
 mod build;
 mod init;
+mod progress;
+pub(super) use progress::GraphBuildProgress;
 mod status;
 
 #[cfg(test)]

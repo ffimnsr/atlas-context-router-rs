@@ -528,6 +528,7 @@ mod tests {
                 external_parsers: Vec::new(),
                 extension_language: BTreeMap::new(),
                 backup: crate::backup::BackupPolicy::default(),
+                progress: None,
             },
         )
         .unwrap();

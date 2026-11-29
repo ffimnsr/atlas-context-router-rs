@@ -36,7 +36,7 @@ mod update_files;
 pub mod watch;
 
 pub use backup::{BackupPolicy, backup_auxiliary_store, pre_write_backup};
-pub use build::{BuildOptions, BuildSummary};
+pub use build::{BuildOptions, BuildProgressCallback, BuildProgressEvent, BuildSummary};
 pub use communities::{
     COMMUNITY_ALGORITHM, CommunityDetectionOptions, CommunityDetectionReport, DetectedCommunity,
     detect_communities,

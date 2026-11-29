@@ -618,6 +618,7 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                     external_parsers: config.parsers.external.clone(),
                     extension_language: config.parsers.extension_language.clone(),
                     backup: super::backup_policy(&config, no_backup),
+                    progress: None,
                 },
             )
             .map(|summary| atlas_engine::UpdateSummary {

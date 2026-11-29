@@ -43,6 +43,7 @@ fn update_graph_blocks_when_parse_failure_budget_is_exceeded() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
@@ -176,6 +177,7 @@ fn update_graph_registers_repo_root_for_repo_scoped_reads() {
             external_parsers: vec![],
             extension_language: std::collections::BTreeMap::new(),
             backup: crate::backup::BackupPolicy::default(),
+            progress: None,
         },
     )
     .unwrap();
