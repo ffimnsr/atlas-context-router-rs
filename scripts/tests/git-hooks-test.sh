@@ -31,6 +31,9 @@ grep -Fxq 'test --workspace' "$tmp_dir/cargo.args"
 grep -Fq '[pre-push] test passed' "$tmp_dir/pre-push.log"
 
 grep -Fq 'git commit -m "release: $tag_name"' "$repo_root/scripts/release.sh"
+grep -Fq 'git commit --no-verify -m "release: $tag_name"' "$repo_root/scripts/release.sh"
+grep -Fq 'git push "$REMOTE_NAME" HEAD "refs/tags/$tag_name"' "$repo_root/scripts/release.sh"
+grep -Fq 'git push --no-verify "$REMOTE_NAME" HEAD "refs/tags/$tag_name"' "$repo_root/scripts/release.sh"
 if grep -Fq 'cargo test' "$repo_root/scripts/release.sh"; then
     printf 'FAIL release script must defer tests to pre-push\n' >&2
     exit 1

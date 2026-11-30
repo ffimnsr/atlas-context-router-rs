@@ -31,7 +31,7 @@ usage() {
 Usage: scripts/release.sh [options] [<version>]
 
 Bump Atlas workspace crate versions, refresh Cargo.lock, run release quality gates,
-create release commit, create v-prefixed git tag, and optionally push commit/tag.
+create release commit, create v-prefixed git tag, and push the commit and tag to origin.
 
 Release version source of truth: packages/atlas-cli/Cargo.toml
 Updated manifests: packages/*/Cargo.toml
@@ -40,12 +40,14 @@ Options:
   --major      Increment major version and reset minor/patch to zero.
   --minor      Increment minor version and reset patch to zero.
   --patch      Increment patch version.
+  --no-verify  Pass --no-verify to git commit and git push to skip git hooks.
   --skip-push  Skip pushing release commit and tag to origin.
   --publish    Publish all workspace crates to crates.io in dependency order.
   -h, --help   Show this help message.
 
 Examples:
   scripts/release.sh --patch
+  scripts/release.sh --patch --no-verify
   scripts/release.sh --minor --skip-push
   scripts/release.sh 0.2.0
 EOF
@@ -370,6 +372,7 @@ ensure_tag_absent() {
 
 main() {
   local run_push=1
+  local run_verify=1
   local run_publish=0
   local version=""
   local bump_kind=""
@@ -383,6 +386,10 @@ main() {
         ;;
       --skip-push)
         run_push=0
+        shift
+        ;;
+      --no-verify)
+        run_verify=0
         shift
         ;;
       --publish)
@@ -458,13 +465,22 @@ main() {
   cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   git add Cargo.lock packages/*/Cargo.toml "$CHANGELOG_FILE"
-  git commit -m "release: $tag_name"
+
+  if (( run_verify )); then
+    git commit -m "release: $tag_name"
+  else
+    git commit --no-verify -m "release: $tag_name"
+  fi
 
   git tag -a "$tag_name" -m "release: $tag_name"
 
   if (( run_push )); then
-    git push "$REMOTE_NAME" HEAD
-    git push "$REMOTE_NAME" "$tag_name"
+    if (( run_verify )); then
+      git push "$REMOTE_NAME" HEAD "refs/tags/$tag_name"
+    else
+      git push --no-verify "$REMOTE_NAME" HEAD "refs/tags/$tag_name"
+    fi
+    printf 'Pushed release commit and tag %s to %s\n' "$tag_name" "$REMOTE_NAME"
   fi
 
   if (( run_publish )); then
