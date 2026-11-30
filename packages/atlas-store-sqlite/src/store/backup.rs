@@ -83,7 +83,7 @@ fn try_reflink_copy(source: &Path, destination: &Path) -> bool {
     let Ok(c_dst) = CString::new(destination.as_os_str().as_bytes()) else {
         return false;
     };
-    extern "C" {
+    unsafe extern "C" {
         fn clonefile(
             src: *const libc::c_char,
             dst: *const libc::c_char,
