@@ -52,28 +52,5 @@ pub fn prune_history_from_graph_database(path: &str) -> Result<()> {
     store
         .migrate()
         .with_context(|| format!("cannot migrate store after prune: {path}"))?;
-    {
-        let conn = rusqlite::Connection::open(path)
-            .with_context(|| format!("cannot open database to prune history: {path}"))?;
-        conn.execute_batch(
-            "PRAGMA foreign_keys = OFF;
-             DROP TABLE IF EXISTS snapshot_edges;
-             DROP TABLE IF EXISTS snapshot_nodes;
-             DROP TABLE IF EXISTS snapshot_files;
-             DROP TABLE IF EXISTS snapshot_membership_blobs;
-             DROP TABLE IF EXISTS historical_nodes;
-             DROP TABLE IF EXISTS historical_edges;
-             DROP TABLE IF EXISTS node_history;
-             DROP TABLE IF EXISTS edge_history;
-             DROP TABLE IF EXISTS graph_snapshots;
-             VACUUM;",
-        )
-        .with_context(|| format!("cannot drop history tables from {path}"))?;
-    }
-    let mut store = Store::open(path)
-        .with_context(|| format!("cannot re-open store to migrate after prune: {path}"))?;
-    store
-        .migrate()
-        .with_context(|| format!("cannot migrate store after prune: {path}"))?;
     Ok(())
 }

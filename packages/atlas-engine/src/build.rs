@@ -356,22 +356,29 @@ pub fn build_graph(
                 .replace_files_transactional_for_repo(&source_repo_id, &parsed_files)
                 .context("cannot store parsed files")?;
             store.begin_transaction()?;
-            for pf in &parsed_files {
-                store
-                    .upsert_file_owner_for_repo(
-                        &source_repo_id,
-                        &pf.path,
-                        owners.owner_for_path(&pf.path),
-                    )
-                    .with_context(|| format!("cannot store owner metadata for {}", pf.path))?;
-                if let Some(parser_key) = registry
-                    .language_for(&pf.path)
-                    .and_then(|language| atlas_parser::language_cache_key(&language))
-                {
+            let metadata_res = (|| -> Result<()> {
+                for pf in &parsed_files {
                     store
-                        .set_file_parser_key_for_repo(&source_repo_id, &pf.path, &parser_key)
-                        .with_context(|| format!("cannot store parser key for {}", pf.path))?;
+                        .upsert_file_owner_for_repo(
+                            &source_repo_id,
+                            &pf.path,
+                            owners.owner_for_path(&pf.path),
+                        )
+                        .with_context(|| format!("cannot store owner metadata for {}", pf.path))?;
+                    if let Some(parser_key) = registry
+                        .language_for(&pf.path)
+                        .and_then(|language| atlas_parser::language_cache_key(&language))
+                    {
+                        store
+                            .set_file_parser_key_for_repo(&source_repo_id, &pf.path, &parser_key)
+                            .with_context(|| format!("cannot store parser key for {}", pf.path))?;
+                    }
                 }
+                Ok(())
+            })();
+            if let Err(err) = metadata_res {
+                let _ = store.rollback_transaction();
+                return Err(err);
             }
             store.commit_transaction()?;
             total_nodes += n;

@@ -119,6 +119,13 @@ impl Store {
         Ok(())
     }
 
+    /// Roll back the current transaction.
+    pub fn rollback_transaction(&self) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        self.conn.execute_batch("ROLLBACK;").map_err(db_err)?;
+        Ok(())
+    }
+
     /// Explicitly checkpoint WAL frames back to the main database file.
     pub fn wal_checkpoint(&self) -> Result<()> {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
