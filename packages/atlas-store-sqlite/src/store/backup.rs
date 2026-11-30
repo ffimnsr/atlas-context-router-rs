@@ -60,8 +60,9 @@ fn try_reflink_copy(source: &Path, destination: &Path) -> bool {
     let Ok(dst) = File::create(destination) else {
         return false;
     };
-    // Linux FICLONE ioctl code: _IOW(0x94, 9, int) = 0x40049409
-    const FICLONE: libc::c_ulong = 0x40049409;
+    // Linux FICLONE ioctl code: _IOW(0x94, 9, int) = 0x40049409. glibc takes an
+    // unsigned long ioctl request, musl an int; libc::Ioctl matches both.
+    const FICLONE: libc::Ioctl = 0x40049409;
     let ret = unsafe { libc::ioctl(dst.as_raw_fd(), FICLONE, src.as_raw_fd()) };
     if ret == 0 {
         true
