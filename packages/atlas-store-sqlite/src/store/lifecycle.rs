@@ -103,6 +103,21 @@ impl Store {
             .map_err(db_err)?;
         Ok(())
     }
+    /// Begin an explicit immediate transaction.
+    pub fn begin_transaction(&self) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Commit the current transaction.
+    pub fn commit_transaction(&self) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        self.conn.execute_batch("COMMIT;").map_err(db_err)?;
+        Ok(())
+    }
 
     /// Explicitly checkpoint WAL frames back to the main database file.
     pub fn wal_checkpoint(&self) -> Result<()> {

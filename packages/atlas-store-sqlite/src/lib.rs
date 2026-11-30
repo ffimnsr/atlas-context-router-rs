@@ -23,6 +23,7 @@ pub use store::{
     PathConfidence, SemanticReferenceEdge, Store, StoredCommit, StoredEdgeHistory,
     StoredNodeHistory, StoredSnapshot, StoredSnapshotFile, StoredSnapshotMembershipBlob,
     TraceDirection, TraceNode, TraceOptions, TracePath, TracePathResult, TraceResult, TrieNode,
-    VectorScope, ask_candidates, backup_sqlite_database, backup_timestamp, edges_touching,
-    list_backups, newest_backup, prune_backups, worldtree_backup_path,
+    VectorScope, ask_candidates, backup_sqlite_database, backup_timestamp, database_has_snapshots,
+    edges_touching, list_backups, newest_backup, prune_backups, prune_history_from_graph_database,
+    worldtree_backup_path,
 };

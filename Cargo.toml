@@ -64,6 +64,7 @@ camino = { version = "1", features = ["serde1"] }
 sha2 = "0.10"
 time = { version = "0.3", features = ["serde"] }
 unicode-normalization = "0.1"
+libc = "0.2"
 
 # CLI
 clap = { version = "4", features = ["derive"] }

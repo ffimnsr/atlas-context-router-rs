@@ -6,8 +6,11 @@ use super::Store;
 
 mod lifecycle;
 mod membership;
+mod migration;
 mod prune;
 mod reconstruction;
+
+pub use migration::{database_has_snapshots, prune_history_from_graph_database};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StoredCommit {

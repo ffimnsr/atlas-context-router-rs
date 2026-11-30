@@ -3,6 +3,8 @@
 //! A raw file copy can capture a torn WAL checkpoint. The `rusqlite` backup API
 //! takes a consistent snapshot while the source connection stays open, which is
 //! the only supported path for `worldtree.db` and the session/context stores.
+//! When running on Linux (reflink/FICLONE) or macOS (clonefile), a fast
+//! copy-on-write clone is attempted after checkpointing WAL frames.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -47,6 +49,61 @@ fn verify_quick_check(target: &rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn try_reflink_copy(source: &Path, destination: &Path) -> bool {
+    use std::fs::File;
+    use std::os::unix::io::AsRawFd;
+
+    let Ok(src) = File::open(source) else {
+        return false;
+    };
+    let Ok(dst) = File::create(destination) else {
+        return false;
+    };
+    // Linux FICLONE ioctl code: _IOW(0x94, 9, int) = 0x40049409
+    const FICLONE: libc::c_ulong = 0x40049409;
+    let ret = unsafe { libc::ioctl(dst.as_raw_fd(), FICLONE, src.as_raw_fd()) };
+    if ret == 0 {
+        true
+    } else {
+        drop(dst);
+        let _ = std::fs::remove_file(destination);
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn try_reflink_copy(source: &Path, destination: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(c_src) = CString::new(source.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let Ok(c_dst) = CString::new(destination.as_os_str().as_bytes()) else {
+        return false;
+    };
+    extern "C" {
+        fn clonefile(
+            src: *const libc::c_char,
+            dst: *const libc::c_char,
+            flags: libc::c_int,
+        ) -> libc::c_int;
+    }
+    let ret = unsafe { clonefile(c_src.as_ptr(), c_dst.as_ptr(), 0) };
+    if ret == 0 {
+        true
+    } else {
+        let _ = std::fs::remove_file(destination);
+        false
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn try_reflink_copy(_source: &Path, _destination: &Path) -> bool {
+    false
+}
+
 fn backup_connection_with(
     source: &rusqlite::Connection,
     destination: &str,
@@ -66,18 +123,42 @@ fn backup_connection_with(
             )
         })?;
     }
-    let mut target = rusqlite::Connection::open(destination_path)
-        .with_context(|| format!("cannot open backup destination {destination}"))?;
-    {
-        let backup = rusqlite::backup::Backup::new(source, &mut target)
-            .context("cannot start online backup")?;
-        // Copy large page batches with no inter-batch sleep. The previous
-        // 5-page/50 ms throttle limited throughput to ~400 KiB/s and turned a
-        // 257 MiB graph backup into a 10+ minute pre-build stall.
-        backup
-            .run_to_completion(4_096, Duration::ZERO, None)
-            .context("online backup failed")?;
-    }
+
+    let reflink_succeeded = if let Some(source_str) = source.path() {
+        if !source_str.is_empty() {
+            let _ = source.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            let source_path = Path::new(source_str);
+            if source_path.exists() {
+                try_reflink_copy(source_path, destination_path)
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let target = if reflink_succeeded {
+        rusqlite::Connection::open(destination_path)
+            .with_context(|| format!("cannot open reflink backup {destination}"))?
+    } else {
+        let mut target = rusqlite::Connection::open(destination_path)
+            .with_context(|| format!("cannot open backup destination {destination}"))?;
+        {
+            let backup = rusqlite::backup::Backup::new(source, &mut target)
+                .context("cannot start online backup")?;
+            // Copy large page batches with no inter-batch sleep. The previous
+            // 5-page/50 ms throttle limited throughput to ~400 KiB/s and turned a
+            // 257 MiB graph backup into a 10+ minute pre-build stall.
+            backup
+                .run_to_completion(4_096, Duration::ZERO, None)
+                .context("online backup failed")?;
+        }
+        target
+    };
+
     if let Err(error) = verify(&target) {
         drop(target);
         let _ = std::fs::remove_file(destination_path);
@@ -109,7 +190,7 @@ pub fn backup_timestamp() -> String {
     )
 }
 
-/// Path for a new `worldtree` backup inside `backup_dir`.
+/// Path for a new `worldtree` backup inside `backup_dir` directions.
 pub fn worldtree_backup_path(backup_dir: &Path) -> PathBuf {
     backup_dir.join(format!("worldtree-{}.db", backup_timestamp()))
 }

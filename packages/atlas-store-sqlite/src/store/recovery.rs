@@ -348,13 +348,7 @@ fn inspect_graph_store_health(
                 }
             }
             Err(error) => {
-                return Err(GraphStoreRecoveryError::new(
-                    db_path,
-                    classify_graph_store_error(&error.to_string()),
-                    GraphRecoveryMode::BlockOnly,
-                    None,
-                    Some(error.to_string()),
-                ));
+                return Ok(Some(classify_graph_store_error(&error.to_string())));
             }
         }
     }
@@ -362,13 +356,7 @@ fn inspect_graph_store_health(
     match store.graph_store_structural_probe() {
         Ok(Some(health_class)) => Ok(Some(health_class)),
         Ok(None) => Ok(None),
-        Err(error) => Err(GraphStoreRecoveryError::new(
-            db_path,
-            classify_graph_store_error(&error.to_string()),
-            GraphRecoveryMode::BlockOnly,
-            None,
-            Some(error.to_string()),
-        )),
+        Err(error) => Ok(Some(classify_graph_store_error(&error.to_string()))),
     }
 }
 

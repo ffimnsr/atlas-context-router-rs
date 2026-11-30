@@ -389,6 +389,9 @@ pub fn update_graph(
     }
 
     let backup_info = crate::backup::pre_write_backup(&store, db_path, &opts.backup, opts.dry_run)?;
+    store
+        .tune_for_bulk_build()
+        .context("cannot tune database for bulk update")?;
 
     // ── Stable renames (hash-unchanged) ─────────────────────────────────────
     let renamed_count = to_rename.len();

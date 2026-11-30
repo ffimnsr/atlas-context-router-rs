@@ -566,6 +566,7 @@ dependencies = [
  "atlas-repo",
  "camino",
  "criterion",
+ "libc",
  "proptest",
  "regex",
  "roaring",

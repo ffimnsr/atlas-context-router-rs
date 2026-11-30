@@ -19,6 +19,7 @@ pub mod query_log;
 mod build;
 pub mod doctor;
 mod heritage;
+pub mod history_migrate;
 mod import_edges;
 mod import_files;
 mod java_calls;

@@ -35,6 +35,7 @@ pub use self::graph::{MAX_NODE_LIST_LIMIT, NodeListFilter, NodeListPage};
 pub use self::history::{
     HistoricalEdge, HistoricalNode, HistoryStatusSummary, StoredCommit, StoredEdgeHistory,
     StoredNodeHistory, StoredSnapshot, StoredSnapshotFile, StoredSnapshotMembershipBlob,
+    database_has_snapshots, prune_history_from_graph_database,
 };
 pub use self::recovery::{GraphRecoveryMode, GraphStoreRecovery, GraphStoreRecoveryError};
 pub use self::retrieval::{DEFAULT_TRIEHI_MIN_CHUNKS, VectorScope};
@@ -65,7 +66,7 @@ pub struct Store {
     /// rebuilt on the next scoped vector query when the configured threshold
     /// is met.
     trie_cache: std::cell::RefCell<Option<DirectoryTrie>>,
-    /// Marker that opts this struct out of `Send` and `Sync`.
+    /// Marker that opts this struct out of `Send` and `Sync``.
     /// Atlas stores are thread-confined; see struct-level doc.
     _thread_bound: std::marker::PhantomData<*const ()>,
 }

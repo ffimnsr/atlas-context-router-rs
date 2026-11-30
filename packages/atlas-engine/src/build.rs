@@ -113,9 +113,13 @@ pub fn build_graph(
     let started = Instant::now();
     let mut budget = BuildBudgetTracker::new(opts.budget);
 
+    let _ = crate::history_migrate::isolate_history_database(db_path);
     let mut store =
         Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
     let backup_info = crate::backup::pre_write_backup(&store, db_path, &opts.backup, opts.dry_run)?;
+    store
+        .tune_for_bulk_build()
+        .context("cannot tune database for bulk build")?;
     let source_repo_id = opts
         .source_repo_id
         .clone()
@@ -142,6 +146,7 @@ pub fn build_graph(
     registry
         .register_extension_aliases(&opts.extension_language)
         .context("cannot register parser extension aliases")?;
+    let registry = std::sync::Arc::new(registry);
     let owners = discover_package_owners(repo_root).context("cannot discover package owners")?;
 
     if let Some(cb) = &opts.progress {
@@ -254,7 +259,53 @@ pub fn build_graph(
     let mut attempted_files = 0usize;
     let mut budget_blocked = false;
 
-    for chunk in candidates.chunks(opts.batch_size) {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<(String, Result<ParsedFile, String>)>>(2);
+
+    let candidates_chunks: Vec<Vec<(String, camino::Utf8PathBuf, String)>> = candidates
+        .chunks(opts.batch_size)
+        .map(|c| c.to_vec())
+        .collect();
+    let repo_root_str = repo_root.as_str().to_owned();
+    let source_repo_id_buf = source_repo_id.clone();
+    let namespace_qn = opts.namespace_qualified_names;
+    let owners_clone = owners.clone();
+    let registry_worker = std::sync::Arc::clone(&registry);
+
+    let parse_worker = std::thread::spawn(move || {
+        for chunk in candidates_chunks {
+            let results: Vec<(String, Result<ParsedFile, String>)> = chunk
+                .par_iter()
+                .map(|(rel_str, abs_path, hash)| {
+                    let source = match fs::read(abs_path.as_std_path()) {
+                        Ok(b) => b,
+                        Err(e) => return (rel_str.clone(), Err(format!("read error: {e}"))),
+                    };
+                    match registry_worker.parse_checked(rel_str, hash, &source, None) {
+                        Ok(Some((mut pf, _tree))) => {
+                            annotate_parsed_file_owner(
+                                &mut pf,
+                                owners_clone.owner_for_path(rel_str),
+                            );
+                            annotate_parsed_file_repo(
+                                &mut pf,
+                                &source_repo_id_buf,
+                                &repo_root_str,
+                                namespace_qn,
+                            );
+                            (rel_str.clone(), Ok(pf))
+                        }
+                        Ok(None) => (rel_str.clone(), Err("unsupported (skipped)".into())),
+                        Err(msg) => (rel_str.clone(), Err(msg)),
+                    }
+                })
+                .collect();
+            if tx.send(results).is_err() {
+                break;
+            }
+        }
+    });
+
+    while let Ok(results) = rx.recv() {
         if matches!(
             budget.maybe_stop_for_time(started),
             BuildBudgetDecision::Degraded
@@ -262,33 +313,7 @@ pub fn build_graph(
             break;
         }
 
-        // SQLite work stays outside this Rayon closure. Workers only read and
-        // parse files; `Store` writes happen sequentially after collection.
-        let results: Vec<(String, Result<ParsedFile, String>)> = chunk
-            .par_iter()
-            .map(|(rel_str, abs_path, hash)| {
-                let source = match fs::read(abs_path.as_std_path()) {
-                    Ok(b) => b,
-                    Err(e) => return (rel_str.clone(), Err(format!("read error: {e}"))),
-                };
-                match registry.parse_checked(rel_str, hash, &source, None) {
-                    Ok(Some((mut pf, _tree))) => {
-                        annotate_parsed_file_owner(&mut pf, owners.owner_for_path(rel_str));
-                        annotate_parsed_file_repo(
-                            &mut pf,
-                            &source_repo_id,
-                            repo_root.as_str(),
-                            opts.namespace_qualified_names,
-                        );
-                        (rel_str.clone(), Ok(pf))
-                    }
-                    Ok(None) => (rel_str.clone(), Err("unsupported (skipped)".into())),
-                    Err(msg) => (rel_str.clone(), Err(msg)),
-                }
-            })
-            .collect();
-
-        let mut parsed_files: Vec<ParsedFile> = Vec::with_capacity(chunk.len());
+        let mut parsed_files: Vec<ParsedFile> = Vec::with_capacity(results.len());
         for (rel_str, outcome) in results {
             attempted_files += 1;
             match outcome {
@@ -310,6 +335,8 @@ pub fn build_graph(
                         budget_blocked = true;
                     }
                     if opts.fail_fast {
+                        drop(rx);
+                        let _ = parse_worker.join();
                         return Err(anyhow::anyhow!(
                             "parsing '{rel_str}' failed: {msg} (--fail-fast)"
                         ));
@@ -323,11 +350,12 @@ pub fn build_graph(
         }
 
         if !parsed_files.is_empty() && !opts.dry_run {
-            // Single-connection persistence phase: DB writes happen after the
-            // parallel parse batch completes.
+            // Single-connection persistence phase: DB writes happen while
+            // the parse worker parses the next batch.
             let (n, e) = store
                 .replace_files_transactional_for_repo(&source_repo_id, &parsed_files)
                 .context("cannot store parsed files")?;
+            store.begin_transaction()?;
             for pf in &parsed_files {
                 store
                     .upsert_file_owner_for_repo(
@@ -345,6 +373,7 @@ pub fn build_graph(
                         .with_context(|| format!("cannot store parser key for {}", pf.path))?;
                 }
             }
+            store.commit_transaction()?;
             total_nodes += n;
             total_edges += e;
 
@@ -373,6 +402,7 @@ pub fn build_graph(
             break;
         }
     }
+    let _ = parse_worker.join();
 
     drop(_parse_span);
 
