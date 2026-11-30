@@ -1,6 +1,6 @@
 [package]
 name = "atlas-tokenizer"
-version = "1.7.17"
+version = "1.7.18"
 license.workspace = true
 rust-version.workspace = true
 edition = "2024"
