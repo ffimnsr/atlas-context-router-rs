@@ -1,15 +1,6 @@
 use super::*;
 
 #[test]
-fn readme_mcp_tools_match_exported_registry() {
-    assert_doc_mcp_tools_match_exported_registry(
-        &repo_root().join("README.md"),
-        "## MCP Tools",
-        true,
-    );
-}
-
-#[test]
 fn wiki_mcp_reference_tools_match_exported_registry() {
     assert_doc_mcp_tools_match_exported_registry(
         &repo_root().join("wiki").join("mcp-reference.md"),

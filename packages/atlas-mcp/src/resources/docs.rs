@@ -156,7 +156,7 @@ pub(crate) fn render_docs_index_markdown() -> Result<String> {
         "- `resources/read { uri: \"atlas://docs/index\" }`: read this index".to_owned(),
         "- `resources/read { uri: \"atlas://tool-docs/query_graph\" }`: read per-tool docs with examples and usage".to_owned(),
         "- `resources/read { uri: \"atlas://prompt-docs/review_change\" }`: read per-prompt docs and default prompt body".to_owned(),
-        "- `resources/read { uri: \"atlas://docs/README.md#document.mcp-tools\" }`: read bounded Markdown sections from repo docs".to_owned(),
+        "- `resources/read { uri: \"atlas://docs/README.md#document.quick-start\" }`: read bounded Markdown sections from repo docs".to_owned(),
         "".to_owned(),
         "## Tool Discovery Flow".to_owned(),
         "".to_owned(),

@@ -102,38 +102,35 @@ fn tokenizer_template_block_snapshot_matches_minimal_profile() {
 }
 
 #[test]
-fn readme_describes_tokenizer_budget_accounting() {
-    // Docs drift guard: the README must keep describing tokenizer-backed
-    // budget accounting whenever the config surface changes.
-    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"))
-        .expect("read README");
+fn wiki_context_engine_describes_tokenizer_budget_accounting() {
+    // Docs drift guard: the wiki context-engine page must keep describing
+    // tokenizer-backed budget accounting whenever the config surface changes.
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../wiki/context-engine.md"
+    ))
+    .expect("read wiki context-engine page");
     assert!(
-        readme.contains("### Payload budgets"),
-        "README payload budgets section"
+        doc.contains("### Payload budgets"),
+        "wiki payload budgets section"
     );
     assert!(
-        readme.contains("[context.tokenizer]"),
-        "README tokenizer config block"
+        doc.contains("[context.tokenizer]"),
+        "wiki tokenizer config block"
     );
     assert!(
-        readme.contains("encoding = \"o200k_base\""),
-        "README encoding default"
+        doc.contains("encoding = \"o200k_base\""),
+        "wiki encoding default"
     );
     assert!(
-        readme.contains("tiktoken` mode (default)"),
-        "README tiktoken default mode"
+        doc.contains("tiktoken` mode (default)"),
+        "wiki tiktoken default mode"
     );
+    assert!(doc.contains("fail_closed"), "wiki fail-closed behavior");
+    assert!(doc.contains("token_accounting"), "wiki fallback metadata");
     assert!(
-        readme.contains("fail_closed"),
-        "README fail-closed behavior"
-    );
-    assert!(
-        readme.contains("token_accounting"),
-        "README fallback metadata"
-    );
-    assert!(
-        readme.contains("downloaded on first use"),
-        "README first-use download rule"
+        doc.contains("downloaded on first use"),
+        "wiki first-use download rule"
     );
 }
 
