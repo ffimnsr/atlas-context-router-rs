@@ -82,6 +82,24 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 - drop the unused `windows-sys` target dependency from `atlas-cli` and the stale `#[allow(deprecated)]` around `std::env::home_dir`; allow `Zlib` in `deny.toml` for `foldhash` 0.2 and remove the obsolete `number_prefix` advisory ignore now that `indicatif` 0.18 no longer pulls it
 - extract the Unix stdio broker (daemon attach/spawn, stdio relay, reconnect loop) and its signal handling into `commands/platform/broker.rs` / `commands/platform/broker_signals.rs`, bringing `platform.rs` back under the 1K LOC threshold
 
+## 1.7.19 - 2026-11-30
+
+### Features
+
+- add --no-verify and reliable release push (`f9811c0`)
+
+
+### Fixes
+
+- mark macOS clonefile extern block unsafe for rust 2024 (`48c1dcb`)
+- use libc::Ioctl for FICLONE request so musl release build compiles (`231e17c`)
+
+
+### Documentation
+
+- slim README to quickstart, benchmarks, install, development, contributing (`4f651c6`)
+
+
 ## 1.7.18 - 2026-11-30
 
 ### Features

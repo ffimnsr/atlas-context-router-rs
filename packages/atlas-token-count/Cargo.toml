@@ -1,6 +1,6 @@
 [package]
 name = "atlas-token-count"
-version = "1.7.18"
+version = "1.7.19"
 license.workspace = true
 rust-version.workspace = true
 edition = "2024"
