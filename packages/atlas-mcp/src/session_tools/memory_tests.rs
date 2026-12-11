@@ -2,6 +2,7 @@
 
 use super::test_util::{append_session_event, open_session_store, setup_db_path, tool_body};
 use super::*;
+use crate::test_support::canonical_repo_root;
 use atlas_session::SessionEventType;
 use tempfile::TempDir;
 
@@ -10,7 +11,8 @@ fn get_global_memory_without_focus_returns_normalized_shape() {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
     let db_path = setup_db_path(&dir);
-    let repo_root = dir.path().to_str().unwrap();
+    let repo_root = canonical_repo_root(&dir);
+    let repo_root = repo_root.as_str();
     let store = open_session_store(&db_path);
     store
         .record_symbol_access(repo_root, "crate::compute")
@@ -38,7 +40,8 @@ fn get_global_memory_with_focus_returns_relevant_sessions() {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
     let db_path = setup_db_path(&dir);
-    let repo_root = dir.path().to_str().unwrap();
+    let repo_root = canonical_repo_root(&dir);
+    let repo_root = repo_root.as_str();
     let mut store = open_session_store(&db_path);
     let session_id = SessionId::derive(repo_root, "", "cli");
     store
@@ -94,7 +97,7 @@ fn memory_store_uses_cli_defaults_and_validation() {
     let dir = TempDir::new().unwrap();
     let db_path = setup_db_path(&dir);
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
-    let repo_root = dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&dir);
 
     let body = store_via_tool(
         &repo_root,
@@ -150,7 +153,7 @@ fn memory_store_persists_frontend_normalization_and_source_id() {
     let dir = TempDir::new().unwrap();
     let db_path = setup_db_path(&dir);
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
-    let repo_root = dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&dir);
 
     let body = store_via_tool(
         &repo_root,
@@ -193,7 +196,7 @@ fn memory_store_persists_patch_file_as_related_file() {
     let dir = TempDir::new().unwrap();
     let db_path = setup_db_path(&dir);
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
-    let repo_root = dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&dir);
 
     let body = store_via_tool(
         &repo_root,
@@ -215,7 +218,7 @@ fn memory_recall_hybrid_requires_embedding_opt_in() {
     let dir = TempDir::new().unwrap();
     let db_path = setup_db_path(&dir);
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
-    let repo_root = dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&dir);
 
     store_via_tool(
         &repo_root,
@@ -255,7 +258,7 @@ fn memory_recall_applies_visibility_and_retrieval_hints() {
     let dir = TempDir::new().unwrap();
     let db_path = setup_db_path(&dir);
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
-    let repo_root = dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&dir);
 
     // A project-scoped memory, an mcp-session memory, and a codex-frontend memory.
     store_via_tool(
@@ -362,7 +365,7 @@ fn memory_recall_applies_visibility_and_retrieval_hints() {
 fn memory_recall_without_session_db_returns_empty() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("atlas.db").to_string_lossy().into_owned();
-    let repo_root = dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&dir);
 
     let result = tool_memory_recall(
         Some(&serde_json::json!({
@@ -383,7 +386,7 @@ fn memory_store_applies_eua_patch_blocks() {
     let dir = TempDir::new().unwrap();
     let db_path = setup_db_path(&dir);
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
-    let repo_root = dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&dir);
 
     let stored = store_via_tool(
         &repo_root,
@@ -433,7 +436,7 @@ fn memory_ops_returns_history_and_handles_unknown_ids() {
     let dir = TempDir::new().unwrap();
     let db_path = setup_db_path(&dir);
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
-    let repo_root = dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&dir);
 
     let stored = store_via_tool(
         &repo_root,

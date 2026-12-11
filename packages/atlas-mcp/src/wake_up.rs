@@ -238,6 +238,7 @@ mod tests {
     use crate::output::OutputFormat;
     use crate::session_events::tool_record_session_event;
     use crate::session_tools::{record_mcp_decision_best_effort, tool_save_context_artifact};
+    use crate::test_support::canonical_repo_root;
 
     fn setup_db_path(dir: &TempDir) -> String {
         dir.path()
@@ -377,7 +378,7 @@ mod tests {
     #[test]
     fn wake_up_empty_repo_memory_returns_normalized_shape() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         let result = tool_wake_up(Some(&json!({})), &repo, &db_path, OutputFormat::Json).unwrap();
@@ -432,7 +433,7 @@ mod tests {
     #[test]
     fn wake_up_normal_memory_returns_bounded_context() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         tool_record_session_event(
@@ -588,7 +589,7 @@ mod tests {
     #[test]
     fn wake_up_oversized_saved_artifacts_reference_by_source_id_only() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         let body_text = large_content("oversized-handoff");
@@ -617,7 +618,7 @@ mod tests {
     #[test]
     fn wake_up_explicit_session_id_and_frontend_honored() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         let result = tool_wake_up(
@@ -645,7 +646,7 @@ mod tests {
     #[test]
     fn wake_up_multi_repo_scope_rejected() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         let result = tool_wake_up(
@@ -664,7 +665,7 @@ mod tests {
     #[test]
     fn wake_up_topic_searches_decision_memory_across_sessions() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         // Seed a decision under a different session id so it is not visible in
@@ -709,7 +710,7 @@ mod tests {
     #[test]
     fn wake_up_max_items_clamps_critical_memories() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         for i in 0..6 {
@@ -739,7 +740,7 @@ mod tests {
     #[test]
     fn wake_up_topic_prioritizes_memories_and_feedback() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         let session_db = derive_session_db_path(&db_path);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::canonical_repo_root;
 use atlas_core::{Edge, EdgeKind, Node, NodeId, NodeKind};
 use atlas_store_sqlite::Store;
 use jsonschema::Validator;
@@ -186,7 +187,7 @@ fn seed_schema_graph(db_path: &str) {
 #[test]
 fn every_tool_descriptor_name_routes_through_dispatcher() {
     let (repo_dir, _db_path, db_path) = setup_repo();
-    let repo_root = repo_dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&repo_dir);
 
     for tool in super::super::registry::tool_list()["tools"]
         .as_array()
@@ -469,7 +470,7 @@ fn schema_test_args(
 #[test]
 fn tools_with_output_schema_never_emit_array_or_scalar_structured_content() {
     let (repo_dir, _db_path, db_path) = setup_repo();
-    let repo_root = repo_dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&repo_dir);
 
     let _build = call(
         "build_graph",
@@ -532,7 +533,7 @@ fn tools_with_output_schema_never_emit_array_or_scalar_structured_content() {
 #[test]
 fn tools_with_output_schema_emit_schema_compatible_structured_content() {
     let (repo_dir, _db_path, db_path) = setup_repo();
-    let repo_root = repo_dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&repo_dir);
 
     let build = call(
         "build_graph",

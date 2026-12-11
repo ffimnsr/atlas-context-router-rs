@@ -459,7 +459,7 @@ pub(super) fn fallback_reason(_resp: &serde_json::Value) -> Option<&str> {
 pub(super) fn assert_provenance(resp: &serde_json::Value, expected_repo: &str, expected_db: &str) {
     let prov = resp
         .get("atlas_provenance")
-        .expect("atlas_provenance must be present");
+        .unwrap_or_else(|| panic!("atlas_provenance must be present in response: {resp}"));
     assert_eq!(
         prov.get("repo_root").and_then(|v| v.as_str()),
         Some(expected_repo),

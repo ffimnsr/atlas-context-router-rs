@@ -121,6 +121,8 @@ mod session_events;
 mod session_tools;
 pub mod spec;
 mod tasks;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod tool_result;
 mod tools;
 mod transport;

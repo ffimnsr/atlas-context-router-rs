@@ -13,9 +13,12 @@ fn db_path(dir: &TempDir) -> String {
 }
 
 /// Durable markdown omits absolute roots; imports bind records to the local
-/// `.atlas` parent, which is this fixture's temp directory.
+/// `.atlas` parent, which is this fixture's canonical temp directory.
 fn local_repo_root(dir: &TempDir) -> String {
-    dir.path().to_string_lossy().into_owned()
+    let root = camino::Utf8Path::from_path(dir.path()).expect("utf8 temp path");
+    atlas_repo::canonical_filesystem_path(root)
+        .expect("canonical temp path")
+        .into_string()
 }
 
 fn decision_event(session: &SessionId, summary: &str, conclusion: &str) -> NewSessionEvent {
@@ -385,4 +388,52 @@ fn memoir_delete_removes_markdown_directory() {
         !graph_dir.exists(),
         "memoir delete must remove the committed markdown directory"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_db_path_imports_canonical_repo_root() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let canonical_root = local_repo_root(&dir);
+    let link_parent = TempDir::new().unwrap();
+    let link = link_parent.path().join("repo-link");
+    symlink(dir.path(), &link).unwrap();
+    let link_root = camino::Utf8Path::from_path(&link).expect("utf8 link path");
+    let path = link_root
+        .join(".atlas")
+        .join(DEFAULT_SESSION_DB)
+        .to_string();
+
+    {
+        let mut store = SessionStore::open(&path).unwrap();
+        store
+            .create_memoir_graph(&NewMemoirGraph {
+                repo_root: canonical_root.clone(),
+                scope: MemoryScope::Project,
+                name: "portable-graph".to_owned(),
+                description: "graph".to_owned(),
+                metadata: serde_json::json!({}),
+            })
+            .unwrap();
+    }
+
+    // Reopening imports the markdown truth. The DB path still goes through the
+    // symlink, but imported rows must carry the canonical root so callers using
+    // the canonical repo root can see them.
+    let mut store = SessionStore::open(&path).unwrap();
+    let concept = store
+        .add_memoir_concept(&NewMemoirConcept {
+            repo_root: canonical_root.clone(),
+            scope: MemoryScope::Project,
+            graph: "portable-graph".to_owned(),
+            name: "portable-concept".to_owned(),
+            description: "concept".to_owned(),
+            kind: "concept".to_owned(),
+            source_id: None,
+            metadata: serde_json::json!({}),
+        })
+        .unwrap();
+    assert_eq!(concept.repo_root, canonical_root);
 }

@@ -762,6 +762,10 @@ fn every_listed_tool_dispatches_with_parity_fixture_args() {
             .unwrap_or_else(|error| panic!("tool {name} failed to dispatch: {error}"));
 
         assert_eq!(unwrap_tool_format(&response), "json", "tool {name}");
+        assert!(
+            response.get("isError").and_then(Value::as_bool) != Some(true),
+            "tool {name} returned an error: {response}"
+        );
         assert_provenance(&response, &fixture.repo_root, &fixture.db_path);
 
         let text = unwrap_tool_text(response);

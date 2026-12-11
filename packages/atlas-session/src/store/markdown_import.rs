@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use atlas_core::{AtlasError, Result};
 use atlas_store_markdown::{MarkdownStore, Value};
+use camino::Utf8Path;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
 
@@ -335,7 +336,16 @@ fn local_repo_root(store: &MarkdownStore) -> Option<String> {
     } else {
         root
     };
-    repo_root.to_str().map(str::to_owned)
+    // Derived rows must use the same root identity tools pass in. A DB path
+    // reached through a symlink (for example `/var` on macOS or a linked
+    // checkout) would otherwise stamp a non-canonical root and make imported
+    // rows invisible to canonical-root queries after a store reopen.
+    let repo_root = Utf8Path::from_path(repo_root)?;
+    Some(
+        atlas_repo::canonical_filesystem_path(repo_root)
+            .unwrap_or_else(|_| repo_root.to_owned())
+            .into_string(),
+    )
 }
 
 /// Fill a missing `repo_root` column from the local `.atlas` parent.

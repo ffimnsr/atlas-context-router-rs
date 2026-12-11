@@ -214,6 +214,13 @@ mod tests {
     use super::*;
     use crate::identity::portable_repo_seed;
 
+    fn canonical_repo_root(dir: &TempDir) -> String {
+        let root = camino::Utf8Path::from_path(dir.path()).expect("utf8 temp path");
+        atlas_repo::canonical_filesystem_path(root)
+            .expect("canonical temp path")
+            .into_string()
+    }
+
     fn setup_db_path(dir: &TempDir) -> String {
         dir.path()
             .join(".atlas")
@@ -285,7 +292,7 @@ mod tests {
     #[test]
     fn empty_session_returns_normalized_pack() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         let build = build_wake_pack(&options(&repo, &db_path, "cli", WakeBudget::default()));
@@ -320,7 +327,7 @@ mod tests {
     #[test]
     fn pack_surfaces_bounded_classified_runtime_failures() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
         let session_id = SessionId::derive(&repo, "", "cli");
         let mut store = open_session(&db_path);
@@ -371,7 +378,7 @@ mod tests {
     #[test]
     fn pack_surfaces_memories_feedback_and_artifact_refs() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         let mut store = open_session(&db_path);
@@ -438,7 +445,7 @@ mod tests {
     #[test]
     fn topic_prioritizes_relevant_memories_and_feedback() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         let mut store = open_session(&db_path);
@@ -520,7 +527,7 @@ mod tests {
     #[test]
     fn budget_clamps_all_lists() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         for i in 0..5 {
@@ -560,7 +567,7 @@ mod tests {
     #[test]
     fn artifact_refs_never_inline_bodies() {
         let dir = TempDir::new().unwrap();
-        let repo = dir.path().to_string_lossy().into_owned();
+        let repo = canonical_repo_root(&dir);
         let db_path = setup_db_path(&dir);
 
         let source_id = save_artifact(&repo, &db_path, "oversized-handoff", "handoff");

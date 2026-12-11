@@ -2,13 +2,14 @@
 
 use super::test_util::{setup_db_path, tool_body};
 use super::*;
+use crate::test_support::canonical_repo_root;
 use tempfile::TempDir;
 
 fn setup() -> (TempDir, String, String) {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
     let db_path = setup_db_path(&dir);
-    let repo_root = dir.path().to_string_lossy().into_owned();
+    let repo_root = canonical_repo_root(&dir);
     (dir, repo_root, db_path)
 }
 

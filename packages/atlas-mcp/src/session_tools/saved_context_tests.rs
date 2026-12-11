@@ -6,6 +6,7 @@ use super::test_util::{
     setup_multi_repo_registry, tool_body,
 };
 use super::*;
+use crate::test_support::canonical_repo_root;
 use atlas_adapters::{derive_bridge_dir, derive_content_db_path};
 use atlas_contentstore::ContentStore;
 use atlas_session::{NewSessionEvent, SessionEventType};
@@ -310,7 +311,8 @@ fn search_decisions_returns_linked_artifacts_and_evidence() {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
     let db_path = setup_db_path(&dir);
-    let repo_root = dir.path().to_str().unwrap();
+    let repo_root = canonical_repo_root(&dir);
+    let repo_root = repo_root.as_str();
     let session_db = derive_session_db_path(&db_path);
     let mut store = SessionStore::open(&session_db).unwrap();
     let session_id = SessionId::derive(repo_root, "", "mcp");
@@ -360,7 +362,8 @@ fn linked_decision_lookup_falls_back_to_repo_scope_when_session_misses() {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir_all(dir.path().join(".atlas")).unwrap();
     let db_path = setup_db_path(&dir);
-    let repo_root = dir.path().to_str().unwrap();
+    let repo_root = canonical_repo_root(&dir);
+    let repo_root = repo_root.as_str();
     let session_db = derive_session_db_path(&db_path);
     let mut store = SessionStore::open(&session_db).unwrap();
     let mcp_session = SessionId::derive(repo_root, "", "mcp");
