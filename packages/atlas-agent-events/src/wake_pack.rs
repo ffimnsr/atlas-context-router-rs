@@ -212,6 +212,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::identity::portable_repo_seed;
 
     fn setup_db_path(dir: &TempDir) -> String {
         dir.path()
@@ -259,7 +260,8 @@ mod tests {
         }
         let mut store = ContentStore::open(&content_db).unwrap();
         store.migrate().unwrap();
-        let identity = ArtifactIdentity::artifact_label(format!("{repo}:{label}"));
+        let identity =
+            ArtifactIdentity::artifact_label(format!("{}:{label}", portable_repo_seed(repo)));
         let meta = SourceMeta {
             id: generate_source_id(&identity, &raw),
             session_id: None,

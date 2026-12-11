@@ -49,5 +49,6 @@ mod chunking;
 mod embeddings;
 mod indexing;
 mod lifecycle;
+mod portability;
 mod scope;
 mod search;

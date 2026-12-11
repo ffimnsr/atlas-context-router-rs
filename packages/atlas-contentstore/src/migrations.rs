@@ -63,9 +63,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "012_source_raw_content",
         up_sql: include_str!("migrations/012_source_raw_content.sql"),
     },
+    Migration {
+        version: 13,
+        name: "013_source_repo_fingerprints",
+        up_sql: include_str!("migrations/013_source_repo_fingerprints.sql"),
+    },
 ];
 
-pub const LATEST_VERSION: i32 = 12;
+pub const LATEST_VERSION: i32 = 13;
 
 pub const MIGRATION_SET: MigrationSet = MigrationSet {
     db_kind: "context",

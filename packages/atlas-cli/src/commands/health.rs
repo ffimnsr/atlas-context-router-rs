@@ -560,7 +560,7 @@ pub fn run_doctor(cli: &Cli) -> Result<()> {
         match ContentStore::open(&content_db) {
             Ok(mut cs) => {
                 let _ = cs.migrate();
-                match cs.get_index_status(&repo) {
+                match cs.get_index_status_for_repo(&repo) {
                     Ok(Some(status)) => {
                         let state_str = match status.state {
                             IndexState::Indexed => "indexed",
@@ -618,7 +618,7 @@ pub fn run_doctor(cli: &Cli) -> Result<()> {
 
     // Shared schema/canonicality checks. These are produced by
     // `atlas-engine::doctor` so the CLI and MCP `doctor` surfaces cannot drift.
-    for check in atlas_engine::doctor::shared_checks(&db_path_str) {
+    for check in atlas_engine::doctor::shared_checks(&db_path_str, &repo) {
         checks.push(CheckResult {
             name: check.name,
             ok: check.ok,

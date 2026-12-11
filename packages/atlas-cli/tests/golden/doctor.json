@@ -247,8 +247,8 @@
       "check": "schema_version",
       "status": "pass",
       "ok": true,
-      "message": "graph=26/26 content=12/12 session=21/21",
-      "detail": "graph=26/26 content=12/12 session=21/21",
+      "message": "graph=26/26 content=13/13 session=21/21",
+      "detail": "graph=26/26 content=13/13 session=21/21",
       "issue_code": null,
       "details": {
         "label": "schema_version",
@@ -297,6 +297,21 @@
       "issue_code": null,
       "details": {
         "label": "connection_mode",
+        "ok": true,
+        "issue_code": null,
+        "noncanonical_path_rows": null
+      }
+    },
+    {
+      "name": "artifact_repo_scope",
+      "check": "artifact_repo_scope",
+      "status": "pass",
+      "ok": true,
+      "message": "artifact repo scope resolves",
+      "detail": "artifact repo scope resolves",
+      "issue_code": null,
+      "details": {
+        "label": "artifact_repo_scope",
         "ok": true,
         "issue_code": null,
         "noncanonical_path_rows": null

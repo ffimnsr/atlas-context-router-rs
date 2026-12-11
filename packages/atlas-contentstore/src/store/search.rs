@@ -3,8 +3,95 @@ use tracing::debug;
 
 use atlas_core::{AtlasError, Result};
 
+use super::repo_scope::RepoScope;
 use super::util::{canonical_scope, fts5_escape, proximity_rerank, rrf_merge, scope_upper_bound};
 use super::{ChunkResult, ContentStore, SearchFilters};
+
+/// Bind `value` as the next positional parameter and return its `?N` index.
+///
+/// `base` is the number of parameters that precede the caller's own vector
+/// (for example `1` when the FTS query already occupies `?1`).
+fn bind_param(params: &mut Vec<String>, base: usize, value: String) -> usize {
+    params.push(value);
+    params.len() + base
+}
+
+/// Append the repo-scope predicates for the requested roots.
+///
+/// The singular `repo_root` and the `repo_roots` list are applied as separate
+/// predicates (AND), preserving the filter semantics callers already rely on.
+/// Each request is resolved into portable fingerprints and any alias roots the
+/// repo registry knows for the same repo.
+///
+/// Matching accepts:
+///
+/// - `repo_root = root` / `repo_roots_json` contains `root`, a compatibility
+///   fallback for rows written before fingerprints existed;
+/// - `repo_fingerprints_json` contains a resolved fingerprint, which survives
+///   a move between machines or checkout paths.
+///
+/// Empty requests add no predicate; callers that intentionally search across
+/// repos leave both fields unset.
+pub(super) fn push_repo_filters(
+    repo_scope: &RepoScope,
+    where_parts: &mut Vec<String>,
+    extra_params: &mut Vec<String>,
+    base: usize,
+    alias: &str,
+    filters: &SearchFilters,
+) {
+    if let Some(root) = filters.repo_root.as_deref() {
+        push_repo_predicate(
+            repo_scope,
+            where_parts,
+            extra_params,
+            base,
+            alias,
+            std::iter::once(root),
+        );
+    }
+    if !filters.repo_roots.is_empty() {
+        push_repo_predicate(
+            repo_scope,
+            where_parts,
+            extra_params,
+            base,
+            alias,
+            filters.repo_roots.iter().map(String::as_str),
+        );
+    }
+}
+
+fn push_repo_predicate<'a>(
+    repo_scope: &RepoScope,
+    where_parts: &mut Vec<String>,
+    extra_params: &mut Vec<String>,
+    base: usize,
+    alias: &str,
+    requested_roots: impl IntoIterator<Item = &'a str>,
+) {
+    let expansion = repo_scope.expand(requested_roots);
+    if expansion.roots.is_empty() && expansion.fingerprints.is_empty() {
+        return;
+    }
+
+    let mut predicates = Vec::new();
+    for root in &expansion.roots {
+        let index = bind_param(extra_params, base, root.clone());
+        predicates.push(format!("{alias}repo_root = ?{index}"));
+        let index = bind_param(extra_params, base, root.clone());
+        predicates.push(format!(
+            "EXISTS (SELECT 1 FROM json_each(COALESCE({alias}repo_roots_json, '[]')) WHERE value = ?{index})"
+        ));
+    }
+    for fingerprint in &expansion.fingerprints {
+        let index = bind_param(extra_params, base, fingerprint.clone());
+        predicates.push(format!(
+            "EXISTS (SELECT 1 FROM json_each(COALESCE({alias}repo_fingerprints_json, '[]')) WHERE value = ?{index})"
+        ));
+    }
+    where_parts.push(format!("({})", predicates.join(" OR ")));
+}
 
 /// Push DSQ scope predicates before FTS/BM25 scoring.
 ///
@@ -14,30 +101,27 @@ use super::{ChunkResult, ContentStore, SearchFilters};
 fn push_scope_filters(
     where_parts: &mut Vec<String>,
     extra_params: &mut Vec<String>,
+    base: usize,
     filters: &SearchFilters,
 ) -> Result<()> {
     if let Some(prefix) = filters.subpath_prefix.as_deref() {
         let prefix = canonical_scope(prefix)?;
         let upper = scope_upper_bound(&prefix);
-        extra_params.push(prefix);
-        let low = extra_params.len() + 1;
+        let low = bind_param(extra_params, base, prefix);
         where_parts.push(format!("s.relative_path >= ?{low}"));
-        extra_params.push(upper);
-        let high = extra_params.len() + 1;
+        let high = bind_param(extra_params, base, upper);
         where_parts.push(format!("s.relative_path < ?{high}"));
     }
     if let Some(dir) = filters.exact_dir.as_deref() {
         let dir = canonical_scope(dir)?;
-        extra_params.push(dir);
-        where_parts.push(format!("s.parent_dir = ?{}", extra_params.len() + 1));
+        let index = bind_param(extra_params, base, dir);
+        where_parts.push(format!("s.parent_dir = ?{index}"));
     }
     for prefix in &filters.exclude_prefixes {
         let prefix = canonical_scope(prefix)?;
         let upper = scope_upper_bound(&prefix);
-        extra_params.push(prefix);
-        let low = extra_params.len() + 1;
-        extra_params.push(upper);
-        let high = extra_params.len() + 1;
+        let low = bind_param(extra_params, base, prefix);
+        let high = bind_param(extra_params, base, upper);
         where_parts.push(format!(
             "(s.relative_path IS NULL OR NOT (s.relative_path >= ?{low} AND s.relative_path < ?{high}))"
         ));
@@ -65,25 +149,17 @@ impl ContentStore {
             extra_params.push(source_type.clone());
             where_parts.push(format!("s.source_type = ?{}", extra_params.len() + 1));
         }
-        if let Some(ref repo_root) = filters.repo_root {
-            extra_params.push(repo_root.clone());
-            where_parts.push(format!("s.repo_root = ?{}", extra_params.len() + 1));
-        }
-        if !filters.repo_roots.is_empty() {
-            let mut predicates = Vec::new();
-            for repo_root in &filters.repo_roots {
-                extra_params.push(repo_root.clone());
-                predicates.push(format!(
-                    "EXISTS (SELECT 1 FROM json_each(COALESCE(s.repo_roots_json, '[]')) WHERE value = ?{})",
-                    extra_params.len() + 1
-                ));
-            }
-            where_parts.push(format!("({})", predicates.join(" OR ")));
-        }
-        push_scope_filters(&mut where_parts, &mut extra_params, filters)?;
+        push_repo_filters(
+            &self.repo_scope,
+            &mut where_parts,
+            &mut extra_params,
+            1,
+            "s.",
+            filters,
+        );
+        push_scope_filters(&mut where_parts, &mut extra_params, 1, filters)?;
         let limit = filters.effective_limit();
-        extra_params.push(limit.to_string());
-        let limit_index = extra_params.len() + 1;
+        let limit_index = bind_param(&mut extra_params, 1, limit.to_string());
 
         let sql = format!(
             "SELECT c.source_id, c.chunk_id, c.chunk_index, c.title, c.content, c.content_type
@@ -147,25 +223,17 @@ impl ContentStore {
             extra_params.push(source_type.clone());
             where_parts.push(format!("s.source_type = ?{}", extra_params.len() + 1));
         }
-        if let Some(ref repo_root) = filters.repo_root {
-            extra_params.push(repo_root.clone());
-            where_parts.push(format!("s.repo_root = ?{}", extra_params.len() + 1));
-        }
-        if !filters.repo_roots.is_empty() {
-            let mut predicates = Vec::new();
-            for repo_root in &filters.repo_roots {
-                extra_params.push(repo_root.clone());
-                predicates.push(format!(
-                    "EXISTS (SELECT 1 FROM json_each(COALESCE(s.repo_roots_json, '[]')) WHERE value = ?{})",
-                    extra_params.len() + 1
-                ));
-            }
-            where_parts.push(format!("({})", predicates.join(" OR ")));
-        }
-        push_scope_filters(&mut where_parts, &mut extra_params, filters)?;
+        push_repo_filters(
+            &self.repo_scope,
+            &mut where_parts,
+            &mut extra_params,
+            1,
+            "s.",
+            filters,
+        );
+        push_scope_filters(&mut where_parts, &mut extra_params, 1, filters)?;
         let limit = filters.effective_limit();
-        extra_params.push(limit.to_string());
-        let limit_index = extra_params.len() + 1;
+        let limit_index = bind_param(&mut extra_params, 1, limit.to_string());
 
         let sql = format!(
             "SELECT c.source_id, c.chunk_id, c.chunk_index, c.title, c.content, c.content_type

@@ -36,7 +36,7 @@ pub(super) fn collect_retrieval_index_summary(
     match ContentStore::open(&content_db_path) {
         Ok(mut store) => {
             let _ = store.migrate();
-            match store.get_index_status(repo_root) {
+            match store.get_index_status_for_repo(repo_root) {
                 Ok(Some(status)) => {
                     let searchable = status.state == IndexState::Indexed;
                     let state = match status.state {

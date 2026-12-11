@@ -21,12 +21,14 @@ fn artifact_path(source_id: &str) -> PathBuf {
 
 /// Write the artifact truth file. The body is the verbatim payload; frontmatter
 /// carries retrieval metadata needed to rebuild the derived index.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn write_artifact(
     store: &MarkdownStore,
     meta: &SourceMeta,
     raw_text: &str,
     content_type: &str,
     created_at: &str,
+    repo_fingerprints: &[String],
 ) -> Result<()> {
     let mut frontmatter = Frontmatter::new();
     frontmatter.set("id", Value::str(meta.id.clone()));
@@ -50,6 +52,10 @@ pub(super) fn write_artifact(
     frontmatter.set(
         "repo_ids",
         Value::list(meta.repo_ids.iter().cloned().map(Value::Str)),
+    );
+    frontmatter.set(
+        "repo_fingerprints",
+        Value::list(repo_fingerprints.iter().cloned().map(Value::Str)),
     );
     frontmatter.set("created_at", Value::str(created_at));
     let record = MarkdownRecord::new(frontmatter, raw_text);
@@ -80,6 +86,9 @@ pub(super) struct ArtifactFile {
     pub identity_value: String,
     pub repo_roots: Vec<String>,
     pub repo_ids: Vec<String>,
+    pub repo_fingerprints: Vec<String>,
+    /// Original artifact creation timestamp, preserved across rebuilds.
+    pub created_at: Option<String>,
     pub body: String,
 }
 
@@ -130,10 +139,20 @@ pub(super) fn read_all(store: &MarkdownStore) -> Result<Vec<ArtifactFile>> {
                 .to_owned(),
             repo_roots: strings("repo_roots"),
             repo_ids: strings("repo_ids"),
+            repo_fingerprints: strings("repo_fingerprints"),
+            created_at: frontmatter.get_str("created_at").map(str::to_owned),
             body: record.body,
         });
     }
     Ok(out)
+}
+
+/// Count artifact truth files without reading their bodies.
+pub(super) fn count_artifacts(store: &MarkdownStore) -> Result<usize> {
+    store
+        .list_markdown(Path::new(ARTIFACTS_DIR))
+        .map(|entries| entries.len())
+        .map_err(|error| AtlasError::Other(format!("list artifacts: {error}")))
 }
 
 impl ArtifactFile {

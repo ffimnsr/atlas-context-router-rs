@@ -162,7 +162,7 @@ fn retrieval_index_value(repo: &str, db_path: &str) -> serde_json::Value {
     let value = match ContentStore::open(&content_db_path) {
         Ok(mut store) => {
             let _ = store.migrate();
-            match store.get_index_status(repo) {
+            match store.get_index_status_for_repo(repo) {
                 Ok(Some(status)) => {
                     let searchable = status.state == IndexState::Indexed;
                     let state = match status.state {

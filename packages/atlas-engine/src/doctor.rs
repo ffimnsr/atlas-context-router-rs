@@ -28,6 +28,7 @@ pub const SHARED_DOCTOR_CHECKS: &[&str] = &[
     "session_schema",
     "path_canonicality",
     "connection_mode",
+    "artifact_repo_scope",
 ];
 
 /// Canonical shared check names.
@@ -424,14 +425,53 @@ pub fn probe_all_schemas(db_path: &str) -> (SchemaProbe, SchemaProbe, SchemaProb
 ///
 /// Order matches [`SHARED_DOCTOR_CHECKS`]. CLI and MCP append these verbatim
 /// after their surface-specific checks.
-pub fn shared_checks(db_path: &str) -> Vec<DoctorCheck> {
+pub fn shared_checks(db_path: &str, repo_root: &str) -> Vec<DoctorCheck> {
     let (graph, content, session) = probe_all_schemas(db_path);
     vec![
         schema_version_check(&graph, &content, &session),
         session_schema_check(&session.path),
         path_canonicality_check(&content.path),
         connection_mode_check(),
+        artifact_repo_scope_check(db_path, repo_root),
     ]
+}
+
+/// Report artifacts whose repo scope can no longer resolve to this repo.
+///
+/// These rows were written under an absolute root that is neither the current
+/// root nor a registered root, and they carry no portable fingerprint, so a
+/// scoped read cannot find them after a move. The remediation is a one-time
+/// rewrite of `repo_roots` in the markdown truth files followed by
+/// `atlas index rebuild`.
+pub fn artifact_repo_scope_check(db_path: &str, repo_root: &str) -> DoctorCheck {
+    let content_path = content_db_path(db_path);
+    let mut store = match ContentStore::open(&content_path) {
+        Ok(store) => store,
+        Err(error) => {
+            return DoctorCheck::fail(
+                "artifact_repo_scope",
+                format!("content store unavailable: {error}"),
+                Some("artifact_repo_scope_unavailable"),
+            );
+        }
+    };
+    let _ = store.migrate();
+    match store.unportable_repo_scope_sources(repo_root, 5) {
+        Ok((0, _)) => DoctorCheck::pass("artifact_repo_scope", "artifact repo scope resolves"),
+        Ok((total, sample)) => DoctorCheck::fail(
+            "artifact_repo_scope",
+            format!(
+                "{total} artifact(s) scoped to an unregistered repo root and lacking a portable fingerprint (e.g. {}); rewrite their `repo_roots` to the current root and run `atlas index rebuild`",
+                sample.join(", ")
+            ),
+            Some("stale_artifact_repo_scope"),
+        ),
+        Err(error) => DoctorCheck::fail(
+            "artifact_repo_scope",
+            error.to_string(),
+            Some("artifact_repo_scope_unavailable"),
+        ),
+    }
 }
 
 /// Report whether the graph was produced by the current parser configuration.
@@ -572,7 +612,8 @@ mod tests {
                 "schema_version",
                 "session_schema",
                 "path_canonicality",
-                "connection_mode"
+                "connection_mode",
+                "artifact_repo_scope"
             ]
         );
     }

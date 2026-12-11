@@ -10,6 +10,7 @@ use atlas_contentstore::{ContentStore, OutputRouting, SourceMeta};
 use atlas_session::{NewSessionEvent, SessionEventType, SessionId, SessionStore};
 
 use crate::actions::execute_hook_actions;
+use crate::identity::portable_repo_seed;
 use crate::metadata::build_hook_event_metadata;
 use crate::payload::sanitize_payload_for_storage;
 use crate::policy::{
@@ -392,7 +393,8 @@ fn route_hook_payload(
         .migrate()
         .context("cannot migrate hook content store")?;
 
-    let identity = ArtifactIdentity::artifact_label(format!("{repo}:{label}"));
+    let identity =
+        ArtifactIdentity::artifact_label(format!("{}:{label}", portable_repo_seed(repo)));
     let meta = SourceMeta {
         id: generate_source_id(&identity, &raw_payload),
         session_id: Some(session_id.as_str().to_owned()),

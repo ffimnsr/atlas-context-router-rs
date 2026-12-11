@@ -16,13 +16,15 @@
 //! # Path identity invariant
 //!
 //! Callers MUST pass canonical repo roots (via `atlas_repo::CanonicalRepoPath` or
-//! the helper APIs built on it). Repo roots feed artifact labels, source ids,
-//! session derivation, and content-store routing, so non-canonical inputs would
-//! break path-derived identity. Do not normalize paths inside this service.
+//! the helper APIs built on it). Repo roots feed the portable artifact identity
+//! seed, repo-fingerprint resolution, session derivation, and content-store
+//! routing, so non-canonical inputs would break path-derived identity. Do not
+//! normalize paths inside this service.
 
 pub mod actions;
 pub mod classification;
 pub mod graph_readiness;
+mod identity;
 pub mod metadata;
 pub mod payload;
 pub mod policy;

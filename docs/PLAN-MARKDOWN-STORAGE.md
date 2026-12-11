@@ -181,11 +181,29 @@ cost.
 
 ### Artifact (`.atlas/artifacts/<source_id>.md`) — moved out of `context.db`
 
-Frontmatter: `source_id`, `source_type`, `label`, `session_id`, `created_at`,
-plus graph-facing links `symbols: [qualified names]` and `files: [paths]` when
-the artifact references code (review context, investigations). Body is the raw
-payload. Chunks, `chunks_fts`, trigram, and vocabulary indexes are re-derived
-from the body.
+Frontmatter: `id`, `label`, `source_type`, `session_id`, `agent_id`,
+`content_type`, `identity_kind`, `identity_value`, `repo_roots`, `repo_ids`,
+`repo_fingerprints`, `created_at`, plus graph-facing links
+`symbols: [qualified names]` and `files: [paths]` when the artifact references
+code (review context, investigations). Body is the raw payload. Chunks,
+`chunks_fts`, trigram, and vocabulary indexes are re-derived from the body.
+
+`repo_roots` is display/debug data: it is the absolute root captured at write
+time and is not portable across machines or checkout paths. `repo_fingerprints`
+is the portable scoping anchor — it hashes the registered git remote URL when
+one is known, so scoped reads survive a repo move. Rebuilds preserve
+`created_at` and keep both fingerprint sets, adding the current root's
+fingerprint for the roots declared in the file.
+
+Artifact identity: `identity_kind = artifact_label`. Hook, handoff, wake, and
+review artifacts build `identity_value` as `{portable_seed}:{label}`, where the
+seed is the registered remote-derived repo fingerprint (`repo_fp_…`) and falls
+back to the normalized repo root only when the registry knows no remote. The
+seed never embeds an absolute root when a portable fingerprint is available, so
+a recurring label generates the same `source_id` after a checkout move.
+Existing artifacts keep their historical `identity_value`, and therefore their
+ids; renumbering them is a separate, explicit migration that must rewrite
+references (`chunks.chunk_id`, resume snapshots, URIs, experience edges).
 
 ## Derived-only stores
 

@@ -755,6 +755,38 @@ Rules:
 
 ---
 
+### Portable Artifact Identity Patch
+
+Artifact repo scope is now portable: `repo_fingerprints` (migration 013, registry remote-derived) is the read-side anchor, and absolute roots are no longer authoritative filter keys. The artifact `identity_value` is still not portable, though. Hook and handoff artifacts build it as `{repo_root}:{label}` (`packages/atlas-agent-events/src/service.rs`, `actions.rs`, `wake_pack.rs`), so the same recurring handoff after a move computes a different `source_id` and duplicates history on the next save.
+
+`repo_roots` stays in frontmatter as display/debug provenance captured at write time. Do not remove it; the fingerprint is the portability mechanism.
+
+Rules:
+
+- new artifacts must derive identity from a portable anchor (repo fingerprint, or label plus explicit repo scope), never an absolute root
+- do not rewrite legacy `identity_value` in place: `source_id = sha256(identity_kind \0 identity_value \0 content)` and is referenced by chunks, resume snapshots, URIs, and experience edges
+- keep dedupe deterministic and idempotent across machines and checkout paths
+
+#### Work items
+
+- [x] replace `format!("{repo}:{label}")` identity construction with a portable seed in `packages/atlas-agent-events/src/service.rs`, `actions.rs`, and `wake_pack.rs`; prefer the repo fingerprint, falling back to the current root only when no remote is registered
+- [x] keep `identity_kind = artifact_label` and carry repo scope separately (`repo_roots`, `repo_fingerprints`) so identity never encodes a path
+- [x] add a dedupe regression test: save the same label from two registered roots that share a remote and assert a single artifact id
+- [x] document the identity contract in `docs/PLAN-MARKDOWN-STORAGE.md`
+
+#### Legacy migration (separate, explicit decision)
+
+- [x] decide whether to renumber legacy artifacts (`id` / filename / chunk ids) with a reference rewrite; do not do it implicitly
+- [ ] if approved, add `atlas index migrate-identity` that computes the old-to-new id mapping, rewrites artifact truth files, updates resume snapshots and URI references, and reports unmapped references
+
+#### Completion criteria
+
+- [x] a moved checkout does not create duplicate artifacts for recurring hook labels
+- [x] existing artifacts keep their ids and remain readable
+- [x] new artifacts' `identity_value` never embeds an absolute repo root
+
+---
+
 ## Additional Backlog
 
 - [ ] add CI-visible parser cache hit-ratio metric and fail when cache reuse drops below configured threshold

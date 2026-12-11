@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use atlas_repo::stable_repo_id;
 use camino::Utf8Path;
@@ -9,6 +9,10 @@ fn encode_repo_roots_json(repo_roots: &[String]) -> String {
 
 fn encode_repo_ids_json(repo_ids: &[String]) -> String {
     serde_json::to_string(repo_ids).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn encode_repo_fingerprints_json(repo_fingerprints: &[String]) -> String {
+    serde_json::to_string(repo_fingerprints).unwrap_or_else(|_| "[]".to_owned())
 }
 
 fn decode_repo_roots_json(raw: Option<String>, repo_root: Option<String>) -> Vec<String> {
@@ -58,6 +62,16 @@ fn decode_repo_ids_json(
         .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
         .unwrap_or_default();
     derive_repo_ids(repo_roots, repo_id, &parsed)
+}
+
+fn decode_string_list_json(raw: Option<String>) -> Vec<String> {
+    let mut values = raw
+        .as_deref()
+        .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
+        .unwrap_or_default();
+    values.sort();
+    values.dedup();
+    values
 }
 
 use rusqlite::{OptionalExtension, params};
@@ -176,7 +190,27 @@ impl ContentStore {
         raw_text: &str,
         content_type: &str,
     ) -> Result<()> {
+        self.index_artifact_with(meta, raw_text, content_type, None, &[])
+            .map(|_| ())
+    }
+
+    /// Index an artifact while preserving truth-file metadata.
+    ///
+    /// `created_at` keeps the original creation timestamp on rebuilds instead of
+    /// stamping `now`. `repo_fingerprints`, when non-empty, is reused verbatim;
+    /// otherwise portable fingerprints are derived from `meta.repo_roots`.
+    /// Returns `(chunks_written, chunks_reused)`.
+    pub(super) fn index_artifact_with(
+        &mut self,
+        meta: SourceMeta,
+        raw_text: &str,
+        content_type: &str,
+        created_at: Option<&str>,
+        repo_fingerprints: &[String],
+    ) -> Result<(i64, i64)> {
         let now = format_now();
+        let created_at = created_at.map(str::to_owned).unwrap_or_else(|| now.clone());
+        let repo_fingerprints = self.resolve_repo_fingerprints(&meta.repo_roots, repo_fingerprints);
         let mut chunks = chunk_text(&meta.id, raw_text, content_type);
 
         // --- per-file chunk cap ---
@@ -207,7 +241,7 @@ impl ContentStore {
                         cap = max_per_file,
                         "chunk cap per file exceeded; skipping file (skip_file)"
                     );
-                    return Ok(());
+                    return Ok((0, 0));
                 }
             }
         }
@@ -246,7 +280,7 @@ impl ContentStore {
                         run_total = self.run_stats.chunks_this_run,
                         "run chunk cap would be exceeded; skipping file (skip_file)"
                     );
-                    return Ok(());
+                    return Ok((0, 0));
                 }
             }
         }
@@ -268,7 +302,14 @@ impl ContentStore {
         // --- upsert source row and remove stale chunks (single transaction) ---
         // Truth first: the markdown artifact exists before derived chunk rows, so
         // a DB failure never loses the payload.
-        super::markdown::write_artifact(&self.markdown, &meta, raw_text, content_type, &now)?;
+        super::markdown::write_artifact(
+            &self.markdown,
+            &meta,
+            raw_text,
+            content_type,
+            &created_at,
+            &repo_fingerprints,
+        )?;
         let existing_chunk_ids: HashSet<String> = {
             let tx = self
                 .conn
@@ -278,6 +319,7 @@ impl ContentStore {
             let repo_roots_json = encode_repo_roots_json(&meta.repo_roots);
             let repo_ids = derive_repo_ids(&meta.repo_roots, meta.repo_id.clone(), &meta.repo_ids);
             let repo_ids_json = encode_repo_ids_json(&repo_ids);
+            let repo_fingerprints_json = encode_repo_fingerprints_json(&repo_fingerprints);
             let primary_repo_id = meta
                 .repo_id
                 .clone()
@@ -289,8 +331,8 @@ impl ContentStore {
                 };
             tx.execute(
                 "INSERT OR REPLACE INTO sources (
-                     id, session_id, agent_id, source_type, label, repo_root, repo_roots_json, repo_id, repo_ids_json, identity_kind, identity_value, relative_path, parent_dir, raw_content, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                     id, session_id, agent_id, source_type, label, repo_root, repo_roots_json, repo_id, repo_ids_json, repo_fingerprints_json, identity_kind, identity_value, relative_path, parent_dir, raw_content, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     meta.id,
                     meta.session_id,
@@ -301,12 +343,13 @@ impl ContentStore {
                     repo_roots_json,
                     primary_repo_id,
                     repo_ids_json,
+                    repo_fingerprints_json,
                     meta.identity_kind,
                     meta.identity_value,
                     relative_path,
                     parent_dir,
                     raw_text,
-                    now,
+                    created_at,
                 ],
             )
             .map_err(|e| AtlasError::Db(e.to_string()))?;
@@ -480,7 +523,27 @@ impl ContentStore {
             debug!("content store size limit enforcement failed (best-effort): {e}");
         }
 
-        Ok(())
+        Ok((chunks_inserted, chunks_reused))
+    }
+
+    /// Fingerprints identifying the artifact's repo scope.
+    ///
+    /// Fingerprints read from markdown truth are preserved so rebuilds are
+    /// stable, and the portable fingerprint for the current roots is always
+    /// derived and added. The union matters when a root was repaired after a
+    /// move: the truth file may still carry an older fingerprint, but the new
+    /// root's fingerprint must be present for scoped reads to find the row.
+    fn resolve_repo_fingerprints(&self, repo_roots: &[String], explicit: &[String]) -> Vec<String> {
+        let mut fingerprints: BTreeSet<String> = explicit.iter().cloned().collect();
+        for root in repo_roots {
+            if root.trim().is_empty() {
+                continue;
+            }
+            if let Some(fingerprint) = self.repo_scope.portable_fingerprint_for_root(root) {
+                fingerprints.insert(fingerprint);
+            }
+        }
+        fingerprints.into_iter().collect()
     }
 
     /// Retrieve source metadata by id.
@@ -488,7 +551,7 @@ impl ContentStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, session_id, agent_id, source_type, label, repo_root, repo_roots_json, repo_id, repo_ids_json, identity_kind, identity_value, raw_content, created_at
+                "SELECT id, session_id, agent_id, source_type, label, repo_root, repo_roots_json, repo_id, repo_ids_json, repo_fingerprints_json, identity_kind, identity_value, raw_content, created_at
                  FROM sources WHERE id = ?1",
             )
             .map_err(|e| AtlasError::Db(e.to_string()))?;
@@ -506,6 +569,8 @@ impl ContentStore {
             let repo_roots = decode_repo_roots_json(repo_roots_json, repo_root.clone());
             let repo_ids_json: Option<String> =
                 row.get(8).map_err(|e| AtlasError::Db(e.to_string()))?;
+            let repo_fingerprints_json: Option<String> =
+                row.get(9).map_err(|e| AtlasError::Db(e.to_string()))?;
             Ok(Some(SourceRow {
                 id: row.get(0).map_err(|e| AtlasError::Db(e.to_string()))?,
                 session_id: row.get(1).map_err(|e| AtlasError::Db(e.to_string()))?,
@@ -516,14 +581,80 @@ impl ContentStore {
                 repo_roots: repo_roots.clone(),
                 repo_id: repo_id.clone(),
                 repo_ids: decode_repo_ids_json(repo_ids_json, &repo_roots, repo_id),
-                identity_kind: row.get(9).map_err(|e| AtlasError::Db(e.to_string()))?,
-                identity_value: row.get(10).map_err(|e| AtlasError::Db(e.to_string()))?,
-                raw_content: row.get(11).map_err(|e| AtlasError::Db(e.to_string()))?,
-                created_at: row.get(12).map_err(|e| AtlasError::Db(e.to_string()))?,
+                repo_fingerprints: decode_string_list_json(repo_fingerprints_json),
+                identity_kind: row.get(10).map_err(|e| AtlasError::Db(e.to_string()))?,
+                identity_value: row.get(11).map_err(|e| AtlasError::Db(e.to_string()))?,
+                raw_content: row.get(12).map_err(|e| AtlasError::Db(e.to_string()))?,
+                created_at: row.get(13).map_err(|e| AtlasError::Db(e.to_string()))?,
             }))
         } else {
             Ok(None)
         }
+    }
+
+    /// Sources whose repo scope no longer resolves to `repo_root`.
+    ///
+    /// A row is reported when it has no portable fingerprint and none of its
+    /// recorded `repo_roots` is the current root or a registered root. Such
+    /// rows were written under a root that no longer exists (typically after
+    /// moving the checkout between machines) and are only reachable by
+    /// filtering their exact old root.
+    ///
+    /// Returns `(total_matches, sample_source_ids)`.
+    pub fn unportable_repo_scope_sources(
+        &self,
+        repo_root: &str,
+        limit: usize,
+    ) -> Result<(usize, Vec<String>)> {
+        let mut known_roots = self.repo_scope.registered_roots();
+        let repo_root = repo_root.trim();
+        if !repo_root.is_empty() {
+            known_roots.insert(repo_root.to_owned());
+        }
+        if known_roots.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+
+        let placeholders = (1..=known_roots.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let predicate = format!(
+            "json_array_length(COALESCE(repo_fingerprints_json, '[]')) = 0
+             AND json_array_length(COALESCE(repo_roots_json, '[]')) > 0
+             AND NOT EXISTS (
+                 SELECT 1 FROM json_each(COALESCE(repo_roots_json, '[]'))
+                 WHERE value IN ({placeholders})
+             )"
+        );
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        let known: Vec<String> = known_roots.into_iter().collect();
+
+        let total: i64 = self
+            .conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM sources WHERE {predicate}"),
+                rusqlite::params_from_iter(known.iter()),
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+
+        let limit = limit.max(1);
+        let mut params = known;
+        params.push(limit.to_string());
+        let sql = format!(
+            "SELECT id FROM sources WHERE {predicate} ORDER BY created_at DESC LIMIT ?{}",
+            params.len()
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+        let ids = stmt
+            .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?;
+        Ok((total.max(0) as usize, ids))
     }
 
     pub fn recent_source_ids_by_prefix(
@@ -551,18 +682,14 @@ impl ContentStore {
             extra_params.push(source_type.clone());
             where_parts.push(format!("source_type = ?{}", extra_params.len()));
         }
-        if let Some(ref repo_root) = filters.repo_root {
-            extra_params.push(repo_root.clone());
-            where_parts.push(format!("repo_root = ?{}", extra_params.len()));
-        }
-        if !filters.repo_roots.is_empty() {
-            let mut predicates = Vec::new();
-            for repo_root in &filters.repo_roots {
-                extra_params.push(repo_root.clone());
-                predicates.push(format!("EXISTS (SELECT 1 FROM json_each(COALESCE(repo_roots_json, '[]')) WHERE value = ?{})", extra_params.len()));
-            }
-            where_parts.push(format!("({})", predicates.join(" OR ")));
-        }
+        super::search::push_repo_filters(
+            &self.repo_scope,
+            &mut where_parts,
+            &mut extra_params,
+            0,
+            "",
+            filters,
+        );
 
         let limit = limit.clamp(1, 100);
         let sql = format!(

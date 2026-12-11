@@ -15,6 +15,7 @@ use atlas_review::{ContextEngine, build_explain_change_summary};
 use atlas_session::{SessionId, SessionStore};
 use atlas_store_sqlite::{BuildFinishStats, Store};
 
+use crate::identity::portable_repo_seed;
 use crate::metadata::{
     build_freshness_metadata, collect_context_hints, compute_prompt_routing, snapshot_to_value,
 };
@@ -196,7 +197,10 @@ fn persist_handoff_artifact(
         }
     };
 
-    let identity = ArtifactIdentity::artifact_label(format!("{repo}:{frontend}:{trigger}:handoff"));
+    let identity = ArtifactIdentity::artifact_label(format!(
+        "{}:{frontend}:{trigger}:handoff",
+        portable_repo_seed(repo)
+    ));
     let source_id = generate_source_id(&identity, &artifact_json);
     let mut content_store = match ContentStore::open(&derive_content_db_path(graph_db_path)) {
         Ok(store) => store,
@@ -629,7 +633,8 @@ fn persist_named_hook_artifact(
             .collect::<Vec<_>>()
             .join("\n")
     );
-    let identity = ArtifactIdentity::artifact_label(format!("{repo}:{trigger}:{kind}"));
+    let identity =
+        ArtifactIdentity::artifact_label(format!("{}:{trigger}:{kind}", portable_repo_seed(repo)));
     let source_id = generate_source_id(&identity, &artifact_text);
     let mut content_store = ContentStore::open(&derive_content_db_path(graph_db_path))
         .context("cannot open hook artifact content store")?;

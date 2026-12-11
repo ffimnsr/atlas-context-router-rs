@@ -207,6 +207,9 @@ pub struct SourceRow {
     pub repo_roots: Vec<String>,
     pub repo_id: Option<String>,
     pub repo_ids: Vec<String>,
+    /// Portable fingerprints for the artifact scope. Unlike `repo_roots`, these
+    /// survive a repo move because they hash the registered git remote URL.
+    pub repo_fingerprints: Vec<String>,
     pub identity_kind: String,
     pub identity_value: String,
     /// Verbatim artifact payload captured at save time.
@@ -223,10 +226,16 @@ impl SourceRow {
     pub fn primary_repo_provenance(&self) -> Option<RepoProvenance> {
         self.repo_id.as_ref().map(|repo_id| {
             let mut provenance = RepoProvenance::new(repo_id.clone());
+            let fingerprint = self.repo_fingerprints.first().cloned().or_else(|| {
+                self.repo_root
+                    .as_deref()
+                    .map(|repo_root| stable_repo_fingerprint(Utf8Path::new(repo_root), None))
+            });
+            if let Some(fingerprint) = fingerprint {
+                provenance = provenance.with_repo_fingerprint(fingerprint);
+            }
             if let Some(repo_root) = self.repo_root.as_ref() {
-                provenance = provenance
-                    .with_repo_fingerprint(stable_repo_fingerprint(Utf8Path::new(repo_root), None))
-                    .with_repo_root(repo_root.clone());
+                provenance = provenance.with_repo_root(repo_root.clone());
             }
             provenance
         })

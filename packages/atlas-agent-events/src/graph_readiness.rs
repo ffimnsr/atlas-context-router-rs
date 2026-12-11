@@ -435,7 +435,7 @@ pub fn derive_graph_readiness(store: &Store, repo_root: &str, db_path: &str) -> 
     let retrieval_unavailable = match ContentStore::open(&content_db_path) {
         Ok(mut cs) => {
             let _ = cs.migrate();
-            match cs.get_index_status(repo_root) {
+            match cs.get_index_status_for_repo(repo_root) {
                 Ok(Some(s)) => s.state != IndexState::Indexed,
                 _ => true,
             }

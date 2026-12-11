@@ -116,6 +116,37 @@ impl ContentStore {
         Ok(out)
     }
 
+    /// Status for `repo_root`, falling back to roots the registry identifies as
+    /// the same repo.
+    ///
+    /// A repo that moved between machines keeps its portable fingerprint, so a
+    /// status row recorded at the previous root is still authoritative for the
+    /// current one. Exact-root rows always win.
+    pub fn get_index_status_for_repo(
+        &self,
+        repo_root: &str,
+    ) -> Result<Option<RetrievalIndexStatus>> {
+        if let Some(status) = self.get_index_status(repo_root)? {
+            return Ok(Some(status));
+        }
+        let mut best: Option<RetrievalIndexStatus> = None;
+        for alias in self.repo_scope.roots_for_root(repo_root) {
+            if alias == repo_root {
+                continue;
+            }
+            let Some(status) = self.get_index_status(&alias)? else {
+                continue;
+            };
+            if best
+                .as_ref()
+                .is_none_or(|current| status.updated_at >= current.updated_at)
+            {
+                best = Some(status);
+            }
+        }
+        Ok(best)
+    }
+
     fn row_to_status(row: &rusqlite::Row<'_>) -> Result<RetrievalIndexStatus> {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
         Ok(RetrievalIndexStatus {

@@ -71,6 +71,48 @@ fn doctor_output_matches_golden() {
 }
 
 #[test]
+fn index_rebuild_records_retrieval_status_for_invoked_repo() {
+    let repo = setup_fixture_repo();
+    run_atlas(repo.path(), &["init", "--profile", "standard"]);
+    // No saved artifacts exist yet: the run must still be recorded so a repo
+    // with nothing to index does not fail `atlas doctor` forever.
+    run_atlas(repo.path(), &["index", "rebuild"]);
+
+    let data = read_json_data_output(
+        "doctor",
+        run_atlas_capture(repo.path(), &["--json", "doctor"]),
+    );
+    let retrieval = data["checks"]
+        .as_array()
+        .expect("doctor checks array")
+        .iter()
+        .find(|check| check["name"] == "retrieval_index")
+        .expect("retrieval_index check");
+    assert_eq!(
+        retrieval["status"],
+        json!("pass"),
+        "retrieval_index must pass after an explicit rebuild: {retrieval}"
+    );
+    assert!(
+        retrieval["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("state=indexed"),
+        "unexpected detail: {retrieval}"
+    );
+
+    let status = read_json_data_output(
+        "status",
+        run_atlas_capture(repo.path(), &["--json", "status"]),
+    );
+    assert_eq!(
+        status["retrieval_index"]["files_discovered"],
+        json!(0),
+        "files_discovered must reflect the artifact count at run start"
+    );
+}
+
+#[test]
 fn mcp_query_graph_output_matches_golden() {
     let repo = setup_fixture_repo();
     run_atlas(repo.path(), &["init"]);

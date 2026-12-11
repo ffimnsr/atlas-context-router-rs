@@ -37,6 +37,25 @@ fn finish_indexing_marks_indexed_and_stamps_time() {
 }
 
 #[test]
+fn finish_indexing_preserves_files_discovered() {
+    let mut store = open_store();
+    store.begin_indexing("/repo/discovered", 10).unwrap();
+    store
+        .finish_indexing(
+            "/repo/discovered",
+            &IndexingStats {
+                files_indexed: 8,
+                chunks_written: 12,
+                chunks_reused: 2,
+            },
+        )
+        .unwrap();
+    let status = store.get_index_status("/repo/discovered").unwrap().unwrap();
+    assert_eq!(status.files_discovered, 10);
+    assert_eq!(status.files_indexed, 8);
+}
+
+#[test]
 fn fail_indexing_sets_error_state() {
     let mut store = open_store();
     store.begin_indexing("/repo/c", 5).unwrap();

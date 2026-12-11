@@ -588,7 +588,7 @@ pub(super) fn tool_doctor(
         match ContentStore::open(&content_db) {
             Ok(mut cs) => {
                 let _ = cs.migrate();
-                match cs.get_index_status(repo_root) {
+                match cs.get_index_status_for_repo(repo_root) {
                     Ok(Some(status)) => {
                         let state_str = match status.state {
                             IndexState::Indexed => "indexed",
@@ -638,7 +638,7 @@ pub(super) fn tool_doctor(
 
     // Shared schema/canonicality checks. Produced by
     // `atlas-engine::doctor` so CLI and MCP `doctor` cannot drift.
-    for check in atlas_engine::doctor::shared_checks(db_path) {
+    for check in atlas_engine::doctor::shared_checks(db_path, repo_root) {
         checks.push(if check.ok {
             LegacyCheckItem {
                 check: check.name,

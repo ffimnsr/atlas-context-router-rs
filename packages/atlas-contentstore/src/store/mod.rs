@@ -10,6 +10,7 @@ mod artifact;
 mod lifecycle;
 mod markdown;
 pub mod registry;
+mod repo_scope;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ use atlas_db_utils::{
 };
 
 use crate::migrations::{LATEST_VERSION, MIGRATION_SET};
+use repo_scope::RepoScope;
 use util::{is_corruption_error, quarantine_db};
 
 pub use types::{
@@ -50,6 +52,9 @@ pub struct ContentStore {
     pub(super) run_stats: IndexRunStats,
     /// Markdown truth store rooted at the `.atlas/` directory.
     pub(super) markdown: atlas_store_markdown::MarkdownStore,
+    /// Registry-derived root aliases and portable fingerprints used to scope
+    /// artifact reads after a repo move.
+    pub(super) repo_scope: RepoScope,
     /// In-process cache of frozen embedding dimensions, keyed by
     /// `(provider_name, model_name)`.  Populated lazily or by `warm_dimension_cache()`.
     pub(super) dim_cache: HashMap<(String, String), u32>,
@@ -90,12 +95,14 @@ impl ContentStore {
             .unwrap_or_else(|| std::path::Path::new(".").join(".atlas"));
         let markdown = atlas_store_markdown::MarkdownStore::open(&atlas_dir)
             .map_err(|error| AtlasError::Other(format!("markdown store: {error}")))?;
+        let repo_scope = RepoScope::load(&atlas_dir);
         let mut store = Self {
             conn,
             config,
             routing_stats: RoutingStats::default(),
             run_stats: IndexRunStats::default(),
             markdown,
+            repo_scope,
             dim_cache: HashMap::new(),
             _thread_bound: std::marker::PhantomData,
         };
@@ -109,6 +116,16 @@ impl ContentStore {
     /// `full` clears existing derived rows first; otherwise indexing is
     /// incremental and unchanged chunks are reused.
     pub fn rebuild_from_markdown(&mut self, full: bool) -> Result<usize> {
+        self.rebuild_from_markdown_with_stats(full)
+            .map(|(indexed, _)| indexed)
+    }
+
+    /// Same as [`Self::rebuild_from_markdown`] but also reports the counters
+    /// needed to record an index run with [`Self::finish_indexing`].
+    pub fn rebuild_from_markdown_with_stats(
+        &mut self,
+        full: bool,
+    ) -> Result<(usize, IndexingStats)> {
         if full {
             self.conn
                 .execute_batch(
@@ -142,12 +159,27 @@ impl ContentStore {
                 self.delete_source(&source_id)?;
             }
         }
+        let mut stats = IndexingStats::default();
         let mut indexed = 0usize;
         for artifact in artifacts {
-            self.index_artifact(artifact.to_meta(), &artifact.body, &artifact.content_type)?;
+            let (chunks_written, chunks_reused) = self.index_artifact_with(
+                artifact.to_meta(),
+                &artifact.body,
+                &artifact.content_type,
+                artifact.created_at.as_deref(),
+                &artifact.repo_fingerprints,
+            )?;
+            stats.files_indexed += 1;
+            stats.chunks_written += chunks_written;
+            stats.chunks_reused += chunks_reused;
             indexed += 1;
         }
-        Ok(indexed)
+        Ok((indexed, stats))
+    }
+
+    /// Number of artifact truth files currently known to the markdown store.
+    pub fn count_artifacts(&self) -> Result<usize> {
+        markdown::count_artifacts(&self.markdown)
     }
 
     /// Apply any pending schema migrations.

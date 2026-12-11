@@ -552,7 +552,7 @@ pub fn tool_get_context_stats(
         .ok()
         .and_then(|mut cs| {
             let _ = cs.migrate();
-            cs.get_index_status(repo_root).ok().flatten()
+            cs.get_index_status_for_repo(repo_root).ok().flatten()
         })
         .map(|s| {
             serde_json::json!({
