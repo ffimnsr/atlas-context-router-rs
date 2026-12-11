@@ -82,6 +82,20 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 - drop the unused `windows-sys` target dependency from `atlas-cli` and the stale `#[allow(deprecated)]` around `std::env::home_dir`; allow `Zlib` in `deny.toml` for `foldhash` 0.2 and remove the obsolete `number_prefix` advisory ignore now that `indicatif` 0.18 no longer pulls it
 - extract the Unix stdio broker (daemon attach/spawn, stdio relay, reconnect loop) and its signal handling into `commands/platform/broker.rs` / `commands/platform/broker_signals.rs`, bringing `platform.rs` back under the 1K LOC threshold
 
+## 1.7.20 - 2026-12-12
+
+### Features
+
+- update atlas for portability (`a0d0e02`)
+- cleanup repo roots (`f93ffe2`)
+- remove repo_root reference from artifacts/memory/decisions (`0f8102f`)
+
+
+### CI
+
+- fix canonical dir path correction for tests (`e8ed7da`)
+
+
 ## 1.7.19 - 2026-11-30
 
 ### Features
