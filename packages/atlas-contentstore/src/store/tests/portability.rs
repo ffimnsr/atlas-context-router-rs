@@ -246,7 +246,7 @@ fn artifact_truth_omits_absolute_roots_and_keeps_fingerprints() {
         .index_artifact(repo_meta("src-private", NEW_ROOT), "private", "text/plain")
         .unwrap();
 
-    let relative = std::path::Path::new("artifacts").join("src-private.md");
+    let relative = std::path::Path::new("session_artifacts").join("src-private.md");
     let record = store.markdown.read_record(&relative).unwrap();
     assert!(
         record.frontmatter.get_list("repo_roots").is_none(),
@@ -289,7 +289,16 @@ fn rebuild_migrates_legacy_roots_out_of_truth_files() {
     let (indexed, _) = store.rebuild_from_markdown_with_stats(false).unwrap();
     assert_eq!(indexed, 1);
 
-    let relative = std::path::Path::new("artifacts").join("src-legacy.md");
+    // The rebuild relocates the legacy session artifact out of the committed
+    // directory before indexing it.
+    assert!(
+        !store
+            .markdown
+            .absolute(&std::path::Path::new("artifacts").join("src-legacy.md"))
+            .exists(),
+        "legacy session artifacts must move out of the committed directory"
+    );
+    let relative = std::path::Path::new("session_artifacts").join("src-legacy.md");
     let record = store.markdown.read_record(&relative).unwrap();
     assert!(record.frontmatter.get_list("repo_roots").is_none());
     assert!(

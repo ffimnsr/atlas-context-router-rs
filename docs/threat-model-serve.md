@@ -103,7 +103,7 @@ Hooks and adapters may persist runtime context. They must use content/session se
 Defenses:
 
 - sanitize and redact hook payloads before storage
-- route large payloads into `.atlas/artifacts/**` markdown truth, with `context.db` chunk/FTS rows as derived indexes
+- route large payloads into `.atlas/artifacts/**` (durable) or `.atlas/session_artifacts/**` (local-only runtime payloads) markdown truth, with `context.db` chunk/FTS rows as derived indexes
 - keep bounded session ledgers in `.atlas/sessions/<id>/events.md` and derive `session.db` indexes from them
 - never write hook/runtime payloads directly into `worldtree.db`
 

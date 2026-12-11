@@ -117,7 +117,7 @@ pub(crate) enum GetContextTargetKindSchema {
 pub(crate) struct GetContextTargetArgsSchema {
     /// Target kind: query, file, or files.
     kind: GetContextTargetKindSchema,
-    /// Query grammar: identifier, qualified name, 'who calls <symbol>', 'what breaks <symbol>', or 'tests for <symbol>'.
+    /// Query grammar: identifier, qualified name, `who calls <symbol>`, `what breaks <symbol>`, or `tests for <symbol>`.
     query: Option<String>,
     /// Single repo-relative file path when kind='file'.
     file: Option<String>,

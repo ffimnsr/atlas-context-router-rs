@@ -22,8 +22,9 @@ relational queries earn their keep.
 1. **Committed to repo git:** `.atlas/memories/`, `.atlas/decisions/`,
    `.atlas/feedback/`, `.atlas/memoir/`, `.atlas/overview/`, `.atlas/artifacts/`.
    **Not committed (local-only):** `.atlas/sessions/` (events and resume contain
-   tool output transcripts), `.atlas/tasks/`, `.atlas/experience/`, all `*.db`
-   files, lock files.
+   tool output transcripts), `.atlas/session_artifacts/` (hook events, hook
+   handoffs, review context, command output, and other runtime payloads),
+   `.atlas/tasks/`, `.atlas/experience/`, all `*.db` files, lock files.
 2. **Global-scope memories stay in the workspace `.atlas/`** with
    `scope: global` frontmatter, matching today's per-repo storage; no home-dir root.
 3. **Session events ledger is markdown** (`events.md`), chosen because the ledger
@@ -67,7 +68,9 @@ relational queries earn their keep.
 │   └── <task-id>.md
 ├── experience/                # local-only
 │   └── <edge-slug>.md
-├── artifacts/                 # committed — moved out of context.db
+├── artifacts/                 # committed — durable artifacts moved out of context.db
+│   └── <source-id>.md
+├── session_artifacts/         # local-only — hook/runtime artifacts, never committed
 │   └── <source-id>.md
 ├── locks/                     # local-only — central advisory lock files
 ├── tmp/                       # local-only — in-flight atomic-write temps
@@ -179,7 +182,7 @@ read a bounded tail of the ledger plus compaction frontmatter rather than
 parsing the full file, so long uncompacted sessions do not inflate snapshot
 cost.
 
-### Artifact (`.atlas/artifacts/<source_id>.md`) — moved out of `context.db`
+### Artifact (`.atlas/artifacts/<source_id>.md` committed, `.atlas/session_artifacts/<source_id>.md` local-only) — moved out of `context.db`
 
 Frontmatter: `id`, `label`, `source_type`, `session_id`, `agent_id`,
 `content_type`, `identity_kind`, `identity_value`, `repo_roots`, `repo_ids`,
@@ -326,8 +329,9 @@ idempotently, `--force` restores it after user edits, and
 !/artifacts/**/*.md
 ```
 
-`.atlas/config.toml`, `.atlas/hooks/`, `sessions/`, `tasks/`, `experience/`,
-lock and tmp files, and `*.db` indexes stay untracked (`/*` covers them).
+`.atlas/config.toml`, `.atlas/hooks/`, `sessions/`, `session_artifacts/`,
+`tasks/`, `experience/`, lock and tmp files, and `*.db` indexes stay untracked
+(`/*` covers them).
 The deeper negations override a root `*.md` rule, so durable markdown records
 stay committed without root `.gitignore` entries. Global-scope memories commit
 inside the repo that stored them, per decision 2.
@@ -364,7 +368,7 @@ One-shot exporter: `atlas migrate markdown [--dry-run]`.
 | `session_meta`, `session_events`, `session_resume` | `.atlas/sessions/**` | truth (local-only) |
 | `global_*_access`, `global_workflow_patterns` | derived index | counters from events ledger |
 | `memory_embeddings` | derived index | rebuilt from bodies |
-| context.db `sources`, `chunks` | `.atlas/artifacts/**` | truth (local-only) |
+| context.db `sources`, `chunks` | `.atlas/artifacts/**`, `.atlas/session_artifacts/**` | truth; session_artifacts local-only |
 | `chunks_fts`, trigram, vocabulary | derived index | rebuilt from bodies |
 | `worldtree.db` (all tables) | unchanged | graph truth |
 
@@ -384,7 +388,8 @@ Each phase lands independently with tests, clippy, and fmt clean.
   tasks, experience edges — same pattern per family, one checklist chunk each.
 - **M3 — session ledger.** Append-only `events.md`, `resume.md`, derived
   counters; re-route hook writers (`atlas-adapters`) and the MCP event path.
-- **M4 — artifacts.** Write-through `.atlas/artifacts/**`, re-derived chunk
+- **M4 — artifacts.** Write-through `.atlas/artifacts/**` for durable payloads
+  and `.atlas/session_artifacts/**` for hook/runtime payloads, re-derived chunk
   indexes, `atlas index rebuild`, `purge_saved_context` deletes files.
 - **M5 — cleanup.** Remove dead migrations and sqlite paths per the upgrade
   policy (no compat shims). Update `docs/architecture.md`,

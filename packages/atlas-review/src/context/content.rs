@@ -18,26 +18,11 @@
 // consistent with graph-node evidence across mixed result sets.
 
 use super::*;
+use atlas_contentstore::store::is_session_artifact_source_type;
 use atlas_core::model::{ContentAsset, ContentAssetReason, MixedResultKind};
 
-/// Source types produced by Atlas session/runtime flows that should NOT be
-/// returned as content assets. Non-code project file assets have other types.
-const SESSION_ARTIFACT_SOURCE_TYPES: &[&str] = &[
-    "review_context",
-    "impact_result",
-    "command_output",
-    "bridge_artifact",
-    "hook_event",
-    "hook_handoff",
-    "mcp_artifact",
-    "test",
-    "reasoning_result",
-    "file_read",
-    "file_write",
-];
-
 fn is_session_artifact(source_type: &str) -> bool {
-    SESSION_ARTIFACT_SOURCE_TYPES.contains(&source_type)
+    is_session_artifact_source_type(source_type)
 }
 
 /// Derive a content asset category from a file path extension.
@@ -326,6 +311,7 @@ fn extract_symbol_names(result: &ContextResult) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atlas_contentstore::store::SESSION_ARTIFACT_SOURCE_TYPES;
 
     #[test]
     fn content_type_from_known_extensions() {

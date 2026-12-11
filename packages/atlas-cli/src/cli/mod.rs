@@ -33,7 +33,8 @@ use crate::install::InstructionsMode;
 /// `atlas index` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum IndexCommand {
-    /// Rebuild context.db chunk/FTS indexes from `.atlas/artifacts/**`.
+    /// Rebuild context.db chunk/FTS indexes from `.atlas/artifacts/**` and
+    /// `.atlas/session_artifacts/**`.
     Rebuild {
         /// Clear derived rows first and regenerate every chunk.
         #[arg(long)]

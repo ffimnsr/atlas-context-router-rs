@@ -242,7 +242,8 @@ impl SourceRow {
     }
 }
 
-/// One artifact truth record, as read from `.atlas/artifacts/<id>.md`.
+/// One artifact truth record, as read from `.atlas/artifacts/<id>.md` or the
+/// local-only `.atlas/session_artifacts/<id>.md`.
 ///
 /// Used by identity migrations that must rewrite truth files without going
 /// through the runtime save path.

@@ -668,8 +668,9 @@ pub(super) fn trim_one_payload_unit(result: &mut ContextResult) -> bool {
     trim_one_payload_unit_recording(result, &mut Vec::new())
 }
 
-/// Same as [`trim_one_payload_unit`], but retains graph units so the refill
-/// pass can restore anything that still fits in the remaining headroom.
+/// Same as the test-only `trim_one_payload_unit` helper, but retains graph
+/// units so the refill pass can restore anything that still fits in the
+/// remaining headroom.
 fn trim_one_payload_unit_recording(
     result: &mut ContextResult,
     set_aside: &mut Vec<SetAsideUnit>,

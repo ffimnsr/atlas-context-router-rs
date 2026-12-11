@@ -1,9 +1,13 @@
 //! M4 — markdown truth files for saved context artifacts.
 //!
-//! `.atlas/artifacts/<source_id>.md` holds the verbatim payload plus the
-//! retrieval metadata. `context.db` keeps only derived chunk/FTS/vocabulary
-//! indexes rebuilt from these files.
+//! Durable artifacts live in `.atlas/artifacts/<source_id>.md` and are
+//! committed to the repository. Session/runtime artifacts (hook events, hook
+//! handoffs, review context, command output, MCP artifacts, ...) live in the
+//! local-only `.atlas/session_artifacts/<source_id>.md` so they never enter
+//! git history. `context.db` keeps only derived chunk/FTS/vocabulary indexes
+//! rebuilt from both directories.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use atlas_core::{AtlasError, Result};
@@ -12,11 +16,45 @@ use atlas_store_markdown::{Frontmatter, MarkdownRecord, MarkdownStore, Value};
 
 use crate::store::SourceMeta;
 
+/// Durable, committed artifact truth directory.
 pub(super) const ARTIFACTS_DIR: &str = "artifacts";
+/// Local-only artifact truth directory for session/runtime payloads.
+pub(super) const SESSION_ARTIFACTS_DIR: &str = "session_artifacts";
 
-fn artifact_path(source_id: &str) -> PathBuf {
+/// Source types produced by Atlas session/runtime flows. These payloads are
+/// local-only and are stored under `.atlas/session_artifacts/`, which is not
+/// committed to the repository.
+pub const SESSION_ARTIFACT_SOURCE_TYPES: &[&str] = &[
+    "review_context",
+    "explain_change",
+    "impact_result",
+    "command_output",
+    "bridge_artifact",
+    "hook_event",
+    "hook_handoff",
+    "mcp_artifact",
+    "test",
+    "reasoning_result",
+    "file_read",
+    "file_write",
+];
+
+/// Whether `source_type` identifies a session/runtime artifact.
+pub fn is_session_artifact_source_type(source_type: &str) -> bool {
+    SESSION_ARTIFACT_SOURCE_TYPES.contains(&source_type)
+}
+
+fn artifact_dir(source_type: &str) -> &'static str {
+    if is_session_artifact_source_type(source_type) {
+        SESSION_ARTIFACTS_DIR
+    } else {
+        ARTIFACTS_DIR
+    }
+}
+
+fn artifact_path(source_id: &str, source_type: &str) -> PathBuf {
     let name = slugify(source_id);
-    Path::new(ARTIFACTS_DIR).join(format!("{name}.md"))
+    Path::new(artifact_dir(source_type)).join(format!("{name}.md"))
 }
 
 /// Write the artifact truth file. The body is the verbatim payload; frontmatter
@@ -54,19 +92,25 @@ pub(super) fn write_artifact(
     );
     frontmatter.set("created_at", Value::str(created_at));
     let record = MarkdownRecord::new(frontmatter, raw_text);
-    let relative = artifact_path(&meta.id);
+    let relative = artifact_path(&meta.id, &meta.source_type);
     store
         .with_writer_lock("artifacts", || store.write_record(&relative, &record))
         .map_err(|error| AtlasError::Other(format!("artifact markdown: {error}")))
 }
 
-/// Remove one artifact truth file.
+/// Remove one artifact truth file from either artifact directory.
+///
+/// The caller only knows the source id, so both locations are probed. Missing
+/// files are not an error.
 pub(super) fn delete_artifact(store: &MarkdownStore, source_id: &str) -> Result<()> {
-    let relative = artifact_path(source_id);
-    store
-        .delete_record(&relative)
-        .map(|_| ())
-        .map_err(|error| AtlasError::Other(format!("delete artifact markdown: {error}")))
+    let name = slugify(source_id);
+    for dir in [ARTIFACTS_DIR, SESSION_ARTIFACTS_DIR] {
+        let relative = Path::new(dir).join(format!("{name}.md"));
+        store
+            .delete_record(&relative)
+            .map_err(|error| AtlasError::Other(format!("delete artifact markdown: {error}")))?;
+    }
+    Ok(())
 }
 
 /// Metadata reconstructed from one artifact file.
@@ -93,68 +137,120 @@ pub(super) struct ArtifactFile {
 }
 
 /// Read every artifact markdown file in the workspace.
+///
+/// Legacy session artifacts that still live in the committed directory are
+/// relocated first so a rebuild never re-commits them and never sees two
+/// copies of one source id.
 pub(super) fn read_all(store: &MarkdownStore) -> Result<Vec<ArtifactFile>> {
+    relocate_session_artifacts(store)?;
     let mut out = Vec::new();
-    for relative in store
-        .list_markdown(Path::new(ARTIFACTS_DIR))
-        .map_err(|error| AtlasError::Other(format!("list artifacts: {error}")))?
-    {
-        let record = store
-            .read_record(&relative)
-            .map_err(|error| AtlasError::Other(format!("read {}: {error}", relative.display())))?;
-        let frontmatter = record.frontmatter;
-        let source_id = frontmatter.get_str("id").unwrap_or_default().to_owned();
-        if source_id.is_empty() {
-            continue;
+    let mut seen = BTreeSet::new();
+    for dir in [ARTIFACTS_DIR, SESSION_ARTIFACTS_DIR] {
+        for relative in store
+            .list_markdown(Path::new(dir))
+            .map_err(|error| AtlasError::Other(format!("list artifacts: {error}")))?
+        {
+            let record = store.read_record(&relative).map_err(|error| {
+                AtlasError::Other(format!("read {}: {error}", relative.display()))
+            })?;
+            let frontmatter = record.frontmatter;
+            let source_id = frontmatter.get_str("id").unwrap_or_default().to_owned();
+            if source_id.is_empty() || !seen.insert(source_id.clone()) {
+                continue;
+            }
+            let strings = |field: &str| -> Vec<String> {
+                frontmatter
+                    .get_list(field)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let has_repo_fingerprints = frontmatter.get_list("repo_fingerprints").is_some();
+            out.push(ArtifactFile {
+                source_id,
+                label: frontmatter.get_str("label").unwrap_or_default().to_owned(),
+                source_type: frontmatter
+                    .get_str("source_type")
+                    .unwrap_or("mcp_artifact")
+                    .to_owned(),
+                session_id: frontmatter.get_str("session_id").map(str::to_owned),
+                agent_id: frontmatter.get_str("agent_id").map(str::to_owned),
+                content_type: frontmatter
+                    .get_str("content_type")
+                    .unwrap_or("text/plain")
+                    .to_owned(),
+                identity_kind: frontmatter
+                    .get_str("identity_kind")
+                    .unwrap_or("source_id")
+                    .to_owned(),
+                identity_value: frontmatter
+                    .get_str("identity_value")
+                    .unwrap_or_default()
+                    .to_owned(),
+                repo_roots: strings("repo_roots"),
+                repo_ids: strings("repo_ids"),
+                repo_fingerprints: strings("repo_fingerprints"),
+                has_repo_fingerprints,
+                created_at: frontmatter.get_str("created_at").map(str::to_owned),
+                body: record.body,
+            });
         }
-        let strings = |field: &str| -> Vec<String> {
-            frontmatter
-                .get_list(field)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        };
-        let has_repo_fingerprints = frontmatter.get_list("repo_fingerprints").is_some();
-        out.push(ArtifactFile {
-            source_id,
-            label: frontmatter.get_str("label").unwrap_or_default().to_owned(),
-            source_type: frontmatter
-                .get_str("source_type")
-                .unwrap_or("mcp_artifact")
-                .to_owned(),
-            session_id: frontmatter.get_str("session_id").map(str::to_owned),
-            agent_id: frontmatter.get_str("agent_id").map(str::to_owned),
-            content_type: frontmatter
-                .get_str("content_type")
-                .unwrap_or("text/plain")
-                .to_owned(),
-            identity_kind: frontmatter
-                .get_str("identity_kind")
-                .unwrap_or("source_id")
-                .to_owned(),
-            identity_value: frontmatter
-                .get_str("identity_value")
-                .unwrap_or_default()
-                .to_owned(),
-            repo_roots: strings("repo_roots"),
-            repo_ids: strings("repo_ids"),
-            repo_fingerprints: strings("repo_fingerprints"),
-            has_repo_fingerprints,
-            created_at: frontmatter.get_str("created_at").map(str::to_owned),
-            body: record.body,
-        });
     }
     Ok(out)
 }
 
 /// Count artifact truth files without reading their bodies.
 pub(super) fn count_artifacts(store: &MarkdownStore) -> Result<usize> {
+    relocate_session_artifacts(store)?;
+    let mut count = 0usize;
+    for dir in [ARTIFACTS_DIR, SESSION_ARTIFACTS_DIR] {
+        count += store
+            .list_markdown(Path::new(dir))
+            .map_err(|error| AtlasError::Other(format!("list artifacts: {error}")))?
+            .len();
+    }
+    Ok(count)
+}
+
+/// Move session/runtime artifacts out of the committed artifacts directory.
+///
+/// Returns the number of files relocated. Idempotent: durable source types are
+/// left untouched. When the session copy already exists it wins and only the
+/// stale committed copy is removed.
+pub(super) fn relocate_session_artifacts(store: &MarkdownStore) -> Result<usize> {
     store
-        .list_markdown(Path::new(ARTIFACTS_DIR))
-        .map(|entries| entries.len())
-        .map_err(|error| AtlasError::Other(format!("list artifacts: {error}")))
+        .with_writer_lock("artifacts", || {
+            let mut moved = 0usize;
+            for relative in store.list_markdown(Path::new(ARTIFACTS_DIR))? {
+                let frontmatter = match store.read_frontmatter(&relative) {
+                    Ok(frontmatter) => frontmatter,
+                    Err(_) => continue,
+                };
+                let Some(source_type) = frontmatter.get_str("source_type") else {
+                    continue;
+                };
+                if !is_session_artifact_source_type(source_type) {
+                    continue;
+                }
+                let Some(source_id) = frontmatter.get_str("id") else {
+                    continue;
+                };
+                let target = artifact_path(source_id, source_type);
+                if target == relative {
+                    continue;
+                }
+                if !store.absolute(&target).exists() {
+                    let record = store.read_record(&relative)?;
+                    store.write_record(&target, &record)?;
+                }
+                store.delete_record(&relative)?;
+                moved += 1;
+            }
+            Ok(moved)
+        })
+        .map_err(|error| AtlasError::Other(format!("relocate session artifacts: {error}")))
 }
 
 impl ArtifactFile {
@@ -216,9 +312,15 @@ mod tests {
             )
             .unwrap();
 
-        let path = store.markdown.absolute(&artifact_path("src-1"));
+        let relative = artifact_path("src-1", "mcp_artifact");
+        assert_eq!(
+            relative,
+            Path::new(SESSION_ARTIFACTS_DIR).join("src-1.md"),
+            "session artifacts must not land in the committed directory"
+        );
+        let path = store.markdown.absolute(&relative);
         assert!(path.exists());
-        let record = store.markdown.read_record(&artifact_path("src-1")).unwrap();
+        let record = store.markdown.read_record(&relative).unwrap();
         assert_eq!(
             record.frontmatter.get_str("label"),
             Some("label: with colon")
@@ -274,7 +376,12 @@ mod tests {
             .unwrap();
         assert!(store.get_source("src-prune").unwrap().is_some());
 
-        std::fs::remove_file(store.markdown.absolute(&artifact_path("src-prune"))).unwrap();
+        std::fs::remove_file(
+            store
+                .markdown
+                .absolute(&artifact_path("src-prune", "mcp_artifact")),
+        )
+        .unwrap();
         store.rebuild_from_markdown(false).unwrap();
 
         assert!(
@@ -297,7 +404,81 @@ mod tests {
         store
             .index_artifact(meta("src-3", "edge"), body, "text/plain")
             .unwrap();
-        let record = store.markdown.read_record(&artifact_path("src-3")).unwrap();
+        let record = store
+            .markdown
+            .read_record(&artifact_path("src-3", "mcp_artifact"))
+            .unwrap();
         assert_eq!(record.body, body);
+    }
+
+    #[test]
+    fn durable_and_session_source_types_route_to_separate_directories() {
+        let dir = TempDir::new().unwrap();
+        let mut store = open_store(&dir);
+        let mut durable = meta("src-durable", "plan");
+        durable.source_type = "plan".to_owned();
+        store
+            .index_artifact(durable, "plan body", "text/markdown")
+            .unwrap();
+        store
+            .index_artifact(meta("src-session", "hook"), "hook body", "application/json")
+            .unwrap();
+
+        let durable_path = store
+            .markdown
+            .absolute(&Path::new(ARTIFACTS_DIR).join("src-durable.md"));
+        let session_path = store
+            .markdown
+            .absolute(&Path::new(SESSION_ARTIFACTS_DIR).join("src-session.md"));
+        assert!(durable_path.exists());
+        assert!(session_path.exists());
+
+        let read = read_all(&store.markdown).unwrap();
+        assert_eq!(read.len(), 2);
+    }
+
+    #[test]
+    fn legacy_session_artifacts_relocate_out_of_the_committed_directory() {
+        let dir = TempDir::new().unwrap();
+        let store = open_store(&dir);
+        // Simulate an artifact written before the storage split: a session
+        // source type that still lives in the committed directory.
+        let legacy = meta("src-legacy", "legacy hook");
+        let mut frontmatter = Frontmatter::new();
+        frontmatter.set("id", Value::str(legacy.id.clone()));
+        frontmatter.set("label", Value::str(legacy.label.clone()));
+        frontmatter.set("source_type", Value::str("hook_event"));
+        frontmatter.set("identity_kind", Value::str("source_id"));
+        frontmatter.set("identity_value", Value::str(legacy.identity_value.clone()));
+        let record = MarkdownRecord::new(frontmatter, "legacy body");
+        let committed = Path::new(ARTIFACTS_DIR).join("src-legacy.md");
+        store.markdown.write_record(&committed, &record).unwrap();
+
+        let read = read_all(&store.markdown).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].source_id, "src-legacy");
+        assert_eq!(read[0].body, "legacy body");
+        assert!(!store.markdown.absolute(&committed).exists());
+        assert!(
+            store
+                .markdown
+                .absolute(&Path::new(SESSION_ARTIFACTS_DIR).join("src-legacy.md"))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn relocation_keeps_durable_artifacts_in_place() {
+        let dir = TempDir::new().unwrap();
+        let mut store = open_store(&dir);
+        let mut durable = meta("src-plan", "plan");
+        durable.source_type = "decision".to_owned();
+        store
+            .index_artifact(durable, "decision body", "text/markdown")
+            .unwrap();
+        let committed = Path::new(ARTIFACTS_DIR).join("src-plan.md");
+
+        assert_eq!(relocate_session_artifacts(&store.markdown).unwrap(), 0);
+        assert!(store.markdown.absolute(&committed).exists());
     }
 }

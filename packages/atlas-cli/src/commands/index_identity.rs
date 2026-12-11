@@ -175,7 +175,8 @@ pub(crate) fn migrate_identities(
         report.markdown_files_updated = files;
         report.markdown_references_replaced = occurrences;
         report.historical_payload_references =
-            count_payload_references(&atlas_root.join("artifacts"), &replacements)?;
+            count_payload_references(&atlas_root.join("artifacts"), &replacements)?
+                + count_payload_references(&atlas_root.join("session_artifacts"), &replacements)?;
     }
 
     Ok(report)
@@ -402,10 +403,13 @@ fn rewrite_markdown_references(
     let mut files = Vec::new();
     collect_markdown_files(atlas_root, &mut files)?;
     let artifacts_dir = atlas_root.join("artifacts");
+    let session_artifacts_dir = atlas_root.join("session_artifacts");
     let mut changed_files = 0usize;
     let mut replaced = 0usize;
     for file in files {
-        if skip_artifact_payloads && file.starts_with(&artifacts_dir) {
+        if skip_artifact_payloads
+            && (file.starts_with(&artifacts_dir) || file.starts_with(&session_artifacts_dir))
+        {
             continue;
         }
         let Ok(metadata) = std::fs::metadata(&file) else {

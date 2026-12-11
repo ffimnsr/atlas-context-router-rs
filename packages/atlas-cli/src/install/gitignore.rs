@@ -21,9 +21,9 @@ pub const ATLAS_GITIGNORE_MARKER: &str = "atlas-managed local-state git policy";
 ///
 /// Anchored `/*` ignores only direct children of `.atlas/` so the durable
 /// markdown continuity directories can be re-included; deeper negations
-/// override any root `*.md` rule. `config.toml`, `hooks/`, `sessions/`,
-/// `tasks/`, `experience/`, `locks/`, `tmp/`, and `*.db` indexes stay
-/// untracked.
+/// override any root `*.md` rule. `session_artifacts/` (local-only runtime
+/// payloads), `config.toml`, `hooks/`, `sessions/`, `tasks/`, `experience/`,
+/// `locks/`, `tmp/`, and `*.db` indexes stay untracked via `/*`.
 pub const ATLAS_GITIGNORE_CONTENT: &str = r#"# atlas-managed local-state git policy v1 — durable markdown records stay committed.
 /*
 !/.gitignore

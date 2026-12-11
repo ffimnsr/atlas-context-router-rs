@@ -37,6 +37,10 @@ pub use types::{
     OversizedPolicy, RetrievalIndexStatus, RoutingStats, SearchFilters, SourceMeta, SourceRow,
 };
 
+// Session/runtime artifact source types are shared with review-context filtering
+// so the storage split and the content-asset filter cannot drift apart.
+pub use markdown::{SESSION_ARTIFACT_SOURCE_TYPES, is_session_artifact_source_type};
+
 /// SQLite-backed content store.
 ///
 /// Owns exactly one thread-confined SQLite connection for `context.db`.
@@ -112,7 +116,8 @@ impl ContentStore {
         Ok(store)
     }
 
-    /// Rebuild derived chunk/FTS/vocabulary indexes from `.atlas/artifacts/**`.
+    /// Rebuild derived chunk/FTS/vocabulary indexes from `.atlas/artifacts/**`
+    /// and `.atlas/session_artifacts/**`.
     /// `full` clears existing derived rows first; otherwise indexing is
     /// incremental and unchanged chunks are reused.
     pub fn rebuild_from_markdown(&mut self, full: bool) -> Result<usize> {

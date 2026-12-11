@@ -123,6 +123,7 @@ fn core_skill_documents_workflow_patterns() {
     assert!(GUIDE.contains("source_type: \"plan\""));
     assert!(GUIDE.contains("512 B"));
     assert!(GUIDE.contains("Artifacts live under `.atlas/artifacts/` and are committed"));
+    assert!(GUIDE.contains("`.atlas/session_artifacts/`"));
     assert!(GUIDE.contains("**Change traceability.**"));
     assert!(GUIDE.contains("### Failure triage and lifecycle"));
     assert!(GUIDE.contains("**Debug a failure.**"));

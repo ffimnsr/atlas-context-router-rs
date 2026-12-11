@@ -728,6 +728,20 @@ mod tests {
             .unwrap()
             .count();
         assert_eq!(decisions, 1);
+
+        // The derived index keeps `repo_root` for local scoping, but the
+        // committed markdown truth must never persist the absolute workspace
+        // path.
+        let decision_files = store
+            .markdown
+            .list_markdown(Path::new("decisions"))
+            .unwrap();
+        assert_eq!(decision_files.len(), 1);
+        let record = store.markdown.read_record(&decision_files[0]).unwrap();
+        assert!(
+            record.frontmatter.get_str("repo_root").is_none(),
+            "decision frontmatter must not leak the absolute repo root"
+        );
     }
 
     #[test]
