@@ -1,7 +1,6 @@
 ---
 id: 8d57b47d002f5c1cb79a21ff0ad863fa1f0da45501bb0a5aef43955699873627
 graph_id: 87cbee48ed0e52354f790ba2ecedf5cd0aaab89798065e3db93cb9d6fe8f3dad
-repo_root: /home/pastel/Projects/atlas-context-router-rs
 name: LegacyHealthCheck
 description: Auto-created source endpoint for a memoir relation
 kind: concept

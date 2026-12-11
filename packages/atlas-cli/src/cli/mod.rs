@@ -43,6 +43,17 @@ pub enum IndexCommand {
         #[arg(long)]
         embeddings: bool,
     },
+
+    /// Rekey legacy path-seeded artifact identities into portable fingerprints.
+    MigrateIdentity {
+        /// Report the plan without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Keep absolute `repo_root` values inside stored artifact payloads.
+        #[arg(long)]
+        keep_payload_paths: bool,
+    },
 }
 
 /// `atlas migrate` subcommands.

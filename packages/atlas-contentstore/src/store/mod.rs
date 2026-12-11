@@ -32,9 +32,9 @@ use repo_scope::RepoScope;
 use util::{is_corruption_error, quarantine_db};
 
 pub use types::{
-    ChunkResult, ContentStoreConfig, DimensionMismatchError, EmbeddingProviderEntry, IndexRunStats,
-    IndexState, IndexingStats, OutputRouting, OversizedPolicy, RetrievalIndexStatus, RoutingStats,
-    SearchFilters, SourceMeta, SourceRow,
+    ArtifactRecord, ChunkResult, ContentStoreConfig, DimensionMismatchError,
+    EmbeddingProviderEntry, IndexRunStats, IndexState, IndexingStats, OutputRouting,
+    OversizedPolicy, RetrievalIndexStatus, RoutingStats, SearchFilters, SourceMeta, SourceRow,
 };
 
 /// SQLite-backed content store.
@@ -162,8 +162,22 @@ impl ContentStore {
         let mut stats = IndexingStats::default();
         let mut indexed = 0usize;
         for artifact in artifacts {
+            let mut meta = artifact.to_meta();
+            if artifact.has_repo_fingerprints {
+                // Roots are no longer persisted. Resolve the local roots from
+                // the portable fingerprints through the repo registry so the
+                // derived content store keeps its scoped display data.
+                if meta.repo_roots.is_empty() {
+                    meta.repo_roots = self
+                        .repo_scope
+                        .roots_for_fingerprints(&artifact.repo_fingerprints)
+                        .into_iter()
+                        .collect();
+                }
+            }
+            meta.repo_root = meta.repo_roots.first().cloned();
             let (chunks_written, chunks_reused) = self.index_artifact_with(
-                artifact.to_meta(),
+                meta,
                 &artifact.body,
                 &artifact.content_type,
                 artifact.created_at.as_deref(),
@@ -180,6 +194,80 @@ impl ContentStore {
     /// Number of artifact truth files currently known to the markdown store.
     pub fn count_artifacts(&self) -> Result<usize> {
         markdown::count_artifacts(&self.markdown)
+    }
+
+    /// Read every artifact truth record, including legacy absolute roots.
+    ///
+    /// Truth files are authoritative; this is used by identity migrations that
+    /// rekey artifacts and scrub non-portable payload fields.
+    pub fn read_artifacts(&self) -> Result<Vec<ArtifactRecord>> {
+        Ok(markdown::read_all(&self.markdown)?
+            .into_iter()
+            .map(|artifact| ArtifactRecord {
+                source_id: artifact.source_id,
+                session_id: artifact.session_id,
+                agent_id: artifact.agent_id,
+                source_type: artifact.source_type,
+                label: artifact.label,
+                content_type: artifact.content_type,
+                identity_kind: artifact.identity_kind,
+                identity_value: artifact.identity_value,
+                repo_roots: artifact.repo_roots,
+                repo_fingerprints: artifact.repo_fingerprints,
+                has_repo_fingerprints: artifact.has_repo_fingerprints,
+                created_at: artifact.created_at,
+                body: artifact.body,
+            })
+            .collect())
+    }
+
+    /// Rewrite one artifact truth file under a new identity and source id.
+    ///
+    /// Derived rows are left to a following `rebuild_from_markdown` pass so a
+    /// failed migration cannot lose the payload: the new truth file is written
+    /// before the old one is removed.
+    pub fn rekey_artifact_truth(
+        &mut self,
+        record: &ArtifactRecord,
+        new_source_id: &str,
+        new_identity_value: &str,
+        new_body: &str,
+    ) -> Result<()> {
+        let mut repo_roots = record.repo_roots.clone();
+        if repo_roots.is_empty() {
+            repo_roots = self
+                .repo_scope
+                .roots_for_fingerprints(&record.repo_fingerprints)
+                .into_iter()
+                .collect();
+        }
+        let meta = SourceMeta {
+            id: new_source_id.to_owned(),
+            session_id: record.session_id.clone(),
+            agent_id: record.agent_id.clone(),
+            source_type: record.source_type.clone(),
+            label: record.label.clone(),
+            repo_root: repo_roots.first().cloned(),
+            repo_roots,
+            repo_id: None,
+            repo_ids: Vec::new(),
+            identity_kind: record.identity_kind.clone(),
+            identity_value: new_identity_value.to_owned(),
+        };
+        let created_at = record.created_at.clone().unwrap_or_else(util::format_now);
+        markdown::write_artifact(
+            &self.markdown,
+            &meta,
+            new_body,
+            &record.content_type,
+            &created_at,
+            &record.repo_fingerprints,
+        )?;
+        if new_source_id != record.source_id {
+            // Removes the legacy truth file and any derived rows for the old id.
+            self.delete_source(&record.source_id)?;
+        }
+        Ok(())
     }
 
     /// Apply any pending schema migrations.

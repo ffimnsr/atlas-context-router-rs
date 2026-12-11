@@ -238,6 +238,97 @@ fn unportable_scope_reports_rows_without_reachable_anchor() {
 }
 
 #[test]
+fn artifact_truth_omits_absolute_roots_and_keeps_fingerprints() {
+    let dir = TempDir::new().unwrap();
+    write_registry(dir.path(), &[NEW_ROOT]);
+    let mut store = open_db(&dir);
+    store
+        .index_artifact(repo_meta("src-private", NEW_ROOT), "private", "text/plain")
+        .unwrap();
+
+    let relative = std::path::Path::new("artifacts").join("src-private.md");
+    let record = store.markdown.read_record(&relative).unwrap();
+    assert!(
+        record.frontmatter.get_list("repo_roots").is_none(),
+        "durable truth must not store absolute roots"
+    );
+    assert!(
+        record.frontmatter.get_list("repo_ids").is_none(),
+        "path-derived repo ids are local-only"
+    );
+    assert!(
+        record
+            .frontmatter
+            .get_list("repo_fingerprints")
+            .is_some_and(|values| !values.is_empty()),
+        "the portable fingerprint must be persisted"
+    );
+    let raw = std::fs::read_to_string(store.markdown.absolute(&relative)).unwrap();
+    assert!(
+        !raw.contains(NEW_ROOT),
+        "the committed truth file must not expose the workspace layout"
+    );
+}
+
+#[test]
+fn rebuild_migrates_legacy_roots_out_of_truth_files() {
+    let dir = TempDir::new().unwrap();
+    write_registry(dir.path(), &[NEW_ROOT]);
+    let mut store = open_db(&dir);
+    let legacy = format!(
+        "---\nid: src-legacy\nlabel: legacy artifact\nsource_type: hook_event\nsession_id: null\nagent_id: null\ncontent_type: text/plain\nidentity_kind: artifact_label\nidentity_value: {OLD_ROOT}:legacy\nrepo_roots:\n  - {OLD_ROOT}\nrepo_ids: []\ncreated_at: 2020-01-01T00:00:00Z\n---\nlegacy body\n"
+    );
+    store
+        .markdown
+        .write_bytes(
+            &std::path::Path::new("artifacts").join("src-legacy.md"),
+            legacy.as_bytes(),
+        )
+        .unwrap();
+
+    let (indexed, _) = store.rebuild_from_markdown_with_stats(false).unwrap();
+    assert_eq!(indexed, 1);
+
+    let relative = std::path::Path::new("artifacts").join("src-legacy.md");
+    let record = store.markdown.read_record(&relative).unwrap();
+    assert!(record.frontmatter.get_list("repo_roots").is_none());
+    assert!(
+        record
+            .frontmatter
+            .get_list("repo_fingerprints")
+            .is_some_and(|values| !values.is_empty())
+    );
+    let row = store.get_source("src-legacy").unwrap().unwrap();
+    assert!(
+        !row.repo_fingerprints.is_empty(),
+        "legacy roots must be converted into a fingerprint on rebuild"
+    );
+}
+
+#[test]
+fn rebuild_resolves_local_scope_from_fingerprints_only() {
+    let dir = TempDir::new().unwrap();
+    write_registry(dir.path(), &[NEW_ROOT]);
+    let mut store = open_db(&dir);
+    store
+        .index_artifact(repo_meta("src-scope", NEW_ROOT), "scope", "text/plain")
+        .unwrap();
+    // Simulate a truth file whose roots were already retired.
+    store
+        .conn
+        .execute(
+            "UPDATE sources SET repo_roots_json = '[]' WHERE id = 'src-scope'",
+            [],
+        )
+        .unwrap();
+
+    store.rebuild_from_markdown_with_stats(false).unwrap();
+    let row = store.get_source("src-scope").unwrap().unwrap();
+    assert_eq!(row.repo_roots, vec![NEW_ROOT.to_owned()]);
+    assert_eq!(row.repo_root.as_deref(), Some(NEW_ROOT));
+}
+
+#[test]
 fn status_lookup_falls_back_to_a_registered_alias() {
     let dir = TempDir::new().unwrap();
     write_registry(dir.path(), &[OLD_ROOT, NEW_ROOT]);

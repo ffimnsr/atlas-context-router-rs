@@ -777,13 +777,44 @@ Rules:
 #### Legacy migration (separate, explicit decision)
 
 - [x] decide whether to renumber legacy artifacts (`id` / filename / chunk ids) with a reference rewrite; do not do it implicitly
-- [ ] if approved, add `atlas index migrate-identity` that computes the old-to-new id mapping, rewrites artifact truth files, updates resume snapshots and URI references, and reports unmapped references
+- [x] if approved, add `atlas index migrate-identity` that computes the old-to-new id mapping, rewrites artifact truth files, updates resume snapshots and URI references, and reports unmapped references
 
 #### Completion criteria
 
 - [x] a moved checkout does not create duplicate artifacts for recurring hook labels
 - [x] existing artifacts keep their ids and remain readable
 - [x] new artifacts' `identity_value` never embeds an absolute repo root
+
+---
+
+### Durable Path Privacy Patch
+
+Durable markdown must not expose the local workspace layout. Absolute repo roots
+are non-portable across machines and usernames, and committed `.atlas` records
+are shared with teammates. Portability and privacy are now handled by repo
+fingerprints, while absolute roots remain local derived state only.
+
+Rules:
+
+- committed markdown never embeds an absolute root in frontmatter or identity
+- the local content/session databases keep roots for scoping and exact-path fallback
+- identity seeds are remote-derived fingerprints, or path-derived hashes when no remote is registered
+
+#### Work items
+
+- [x] artifact truth files omit `repo_roots` and `repo_ids`; only `repo_fingerprints` is persisted
+- [x] artifact rebuilds resolve local `repo_roots` from fingerprints and drop legacy roots from truth
+- [x] decision, feedback, memoir, overview, session, and experience markdown omit `repo_root`
+- [x] session markdown imports derive the local root from the `.atlas` parent (or the database directory for custom `--db` layouts)
+- [x] `portable_repo_seed` never embeds a plaintext root; the fallback is a path-derived fingerprint
+- [x] `atlas index migrate-identity` rekeys legacy identities, scrubs payload `repo_root` values, rebuilds the content index, and rewrites session/markdown references
+- [x] document the local-only root rule and identity contract in `docs/PLAN-MARKDOWN-STORAGE.md`
+
+#### Completion criteria
+
+- [x] no committed `.atlas` markdown contains an absolute repo root
+- [x] moved checkouts keep artifact scoping through fingerprints
+- [x] legacy artifacts can be migrated explicitly with reference updates
 
 ---
 

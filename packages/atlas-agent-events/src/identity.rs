@@ -7,16 +7,15 @@
 //! which is stable across machines and checkout paths, and falls back to the
 //! normalized root only when no remote is registered.
 
-use atlas_repo::{RepoRegistry, stable_repo_fingerprint, stable_repo_id, to_forward_slashes};
+use atlas_repo::{RepoRegistry, stable_repo_fingerprint, stable_repo_id};
 use camino::Utf8Path;
 
 /// Return the portable seed used to build artifact `identity_value`.
 ///
-/// The seed is the registered remote-derived repo fingerprint (for example
-/// `repo_fp_a4fb107a063ac068`). When the registry is missing, does not
-/// register this root, or knows no remote, the seed is the normalized repo
-/// root. The absolute root is never embedded when a portable fingerprint is
-/// available.
+/// The seed is always a repo fingerprint, never a plaintext root. It is the
+/// registered remote-derived fingerprint when one exists (portable across
+/// machines), otherwise the path-derived fingerprint (stable at the same path,
+/// but still only a hash). The workspace layout is never persisted.
 pub(crate) fn portable_repo_seed(repo_root: &str) -> String {
     let root = Utf8Path::new(repo_root);
     let remote_url = RepoRegistry::load(root).ok().and_then(|registry| {
@@ -32,7 +31,7 @@ pub(crate) fn portable_repo_seed(repo_root: &str) -> String {
 
     match remote_url.filter(|remote_url| !remote_url.trim().is_empty()) {
         Some(remote_url) => stable_repo_fingerprint(root, Some(remote_url.as_str())),
-        None => to_forward_slashes(repo_root),
+        None => stable_repo_fingerprint(root, None),
     }
 }
 
@@ -151,19 +150,27 @@ mod tests {
     }
 
     #[test]
-    fn missing_registry_falls_back_to_the_normalized_root() {
+    fn missing_registry_falls_back_to_a_path_fingerprint() {
         let dir = TempDir::new().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let root = Utf8PathBuf::from_path_buf(root).expect("utf8 temp path");
         let seed = portable_repo_seed(root.as_str());
-        assert_eq!(seed, to_forward_slashes(root.as_str()));
-        assert!(!seed.starts_with("repo_fp_"));
+        assert_eq!(
+            seed,
+            stable_repo_fingerprint(Utf8Path::new(root.as_str()), None)
+        );
+        assert!(seed.starts_with("repo_fp_"));
+        assert!(!seed.contains(root.as_str()));
     }
 
     #[test]
-    fn registered_root_without_remote_falls_back_to_the_root() {
+    fn registered_root_without_remote_falls_back_to_a_path_fingerprint() {
         let dir = TempDir::new().unwrap();
         let root = repo_with_registry(&dir, None);
-        assert_eq!(portable_repo_seed(&root), to_forward_slashes(&root));
+        assert_eq!(
+            portable_repo_seed(&root),
+            stable_repo_fingerprint(Utf8Path::new(&root), None)
+        );
+        assert!(!portable_repo_seed(&root).contains(&root));
     }
 }

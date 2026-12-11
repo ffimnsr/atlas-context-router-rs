@@ -186,6 +186,7 @@ mod memory_recall_quota;
 mod memory_schema;
 mod memory_store;
 mod quarantine;
+mod reference_migration;
 mod resume;
 mod session;
 mod snapshots;

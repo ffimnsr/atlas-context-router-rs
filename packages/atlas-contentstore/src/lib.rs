@@ -11,7 +11,7 @@ pub mod store;
 pub const CONTENT_SCHEMA_VERSION: i32 = migrations::LATEST_VERSION;
 
 pub use store::{
-    ChunkResult, ContentStore, ContentStoreConfig, DimensionMismatchError, EmbeddingProviderEntry,
-    IndexRunStats, IndexState, IndexingStats, OutputRouting, OversizedPolicy, RetrievalIndexStatus,
-    RoutingStats, SearchFilters, SourceMeta, SourceRow,
+    ArtifactRecord, ChunkResult, ContentStore, ContentStoreConfig, DimensionMismatchError,
+    EmbeddingProviderEntry, IndexRunStats, IndexState, IndexingStats, OutputRouting,
+    OversizedPolicy, RetrievalIndexStatus, RoutingStats, SearchFilters, SourceMeta, SourceRow,
 };

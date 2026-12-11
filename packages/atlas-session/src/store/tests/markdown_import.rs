@@ -12,6 +12,12 @@ fn db_path(dir: &TempDir) -> String {
         .into_owned()
 }
 
+/// Durable markdown omits absolute roots; imports bind records to the local
+/// `.atlas` parent, which is this fixture's temp directory.
+fn local_repo_root(dir: &TempDir) -> String {
+    dir.path().to_string_lossy().into_owned()
+}
+
 fn decision_event(session: &SessionId, summary: &str, conclusion: &str) -> NewSessionEvent {
     NewSessionEvent {
         session_id: session.clone(),
@@ -25,6 +31,47 @@ fn decision_event(session: &SessionId, summary: &str, conclusion: &str) -> NewSe
         }),
         created_at: None,
     }
+}
+
+#[test]
+fn durable_markdown_omits_absolute_repo_roots() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir);
+    let session = session_id();
+    let mut store = SessionStore::open(&path).unwrap();
+    seed_session(&mut store, &session);
+    store
+        .append_event(decision_event(&session, "portable truth", "adopt"))
+        .unwrap();
+
+    let decision_id: String = store
+        .conn
+        .query_row(
+            "SELECT decision_id FROM decision_memory LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let decision = store
+        .markdown
+        .read_record(&PathBuf::from(format!("decisions/{decision_id}.md")))
+        .unwrap();
+    assert!(
+        decision.frontmatter.get_str("repo_root").is_none(),
+        "decision markdown must not embed the workspace path"
+    );
+    let session_events = store
+        .markdown
+        .read_record(
+            &Path::new("sessions")
+                .join(session.as_str())
+                .join("events.md"),
+        )
+        .unwrap();
+    assert!(
+        session_events.frontmatter.get_str("repo_root").is_none(),
+        "session markdown must not embed the workspace path"
+    );
 }
 
 #[test]
@@ -60,7 +107,7 @@ fn hand_edited_decision_body_is_imported_on_reopen() {
 
     let store = SessionStore::open(&path).unwrap();
     let hits = store
-        .search_decisions("/repo", "markdown truth", None, 10)
+        .search_decisions(&local_repo_root(&dir), "markdown truth", None, 10)
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].decision.conclusion.as_deref(), Some("revised"));
@@ -215,7 +262,7 @@ fn deleted_session_db_rebuilds_durable_families_from_markdown() {
     let store = SessionStore::open(&path).unwrap();
 
     let decisions = store
-        .search_decisions("/repo", "durable rebuild", None, 10)
+        .search_decisions(&local_repo_root(&dir), "durable rebuild", None, 10)
         .unwrap();
     assert_eq!(decisions.len(), 1);
     assert_eq!(
@@ -224,7 +271,7 @@ fn deleted_session_db_rebuilds_durable_families_from_markdown() {
     );
 
     let feedback = store
-        .search_feedback("/repo", "helper", &Default::default(), 10)
+        .search_feedback(&local_repo_root(&dir), "helper", &Default::default(), 10)
         .unwrap();
     assert_eq!(feedback.len(), 1);
 
@@ -238,18 +285,23 @@ fn deleted_session_db_rebuilds_durable_families_from_markdown() {
     );
 
     let edges = store
-        .inspect_experience_edges("/repo", "atlas://symbol/a", ExperienceDirection::Both, 10)
+        .inspect_experience_edges(
+            &local_repo_root(&dir),
+            "atlas://symbol/a",
+            ExperienceDirection::Both,
+            10,
+        )
         .unwrap();
     assert_eq!(edges.len(), 1);
 
     let overview = store
-        .search_overview_records("/repo", "rebuild", &Default::default())
+        .search_overview_records(&local_repo_root(&dir), "rebuild", &Default::default())
         .unwrap();
     assert_eq!(overview.len(), 1);
 
     let inspection = store
         .inspect_memoir_concept(&MemoirInspectQuery {
-            repo_root: "/repo".to_owned(),
+            repo_root: local_repo_root(&dir),
             graph: Some("rebuild-graph".to_owned()),
             concept: "alpha".to_owned(),
             scope: None,

@@ -45,14 +45,9 @@ pub(super) fn write_artifact(
     frontmatter.set("content_type", Value::str(content_type));
     frontmatter.set("identity_kind", Value::str(meta.identity_kind.clone()));
     frontmatter.set("identity_value", Value::str(meta.identity_value.clone()));
-    frontmatter.set(
-        "repo_roots",
-        Value::list(meta.repo_roots.iter().cloned().map(Value::Str)),
-    );
-    frontmatter.set(
-        "repo_ids",
-        Value::list(meta.repo_ids.iter().cloned().map(Value::Str)),
-    );
+    // Absolute roots are local-only. Durable truth files carry the portable
+    // fingerprint instead; the local content store keeps roots for display
+    // and exact-root fallback without committing the workspace layout.
     frontmatter.set(
         "repo_fingerprints",
         Value::list(repo_fingerprints.iter().cloned().map(Value::Str)),
@@ -84,9 +79,14 @@ pub(super) struct ArtifactFile {
     pub content_type: String,
     pub identity_kind: String,
     pub identity_value: String,
+    /// Legacy absolute roots. Read for migration only; never written back.
     pub repo_roots: Vec<String>,
     pub repo_ids: Vec<String>,
     pub repo_fingerprints: Vec<String>,
+    /// Whether the truth file declared `repo_fingerprints` at all. Legacy files
+    /// (field absent) still carry `repo_roots`; new files always declare the
+    /// field and omit roots.
+    pub has_repo_fingerprints: bool,
     /// Original artifact creation timestamp, preserved across rebuilds.
     pub created_at: Option<String>,
     pub body: String,
@@ -116,6 +116,7 @@ pub(super) fn read_all(store: &MarkdownStore) -> Result<Vec<ArtifactFile>> {
                 .map(str::to_owned)
                 .collect()
         };
+        let has_repo_fingerprints = frontmatter.get_list("repo_fingerprints").is_some();
         out.push(ArtifactFile {
             source_id,
             label: frontmatter.get_str("label").unwrap_or_default().to_owned(),
@@ -140,6 +141,7 @@ pub(super) fn read_all(store: &MarkdownStore) -> Result<Vec<ArtifactFile>> {
             repo_roots: strings("repo_roots"),
             repo_ids: strings("repo_ids"),
             repo_fingerprints: strings("repo_fingerprints"),
+            has_repo_fingerprints,
             created_at: frontmatter.get_str("created_at").map(str::to_owned),
             body: record.body,
         });

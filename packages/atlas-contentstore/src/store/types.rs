@@ -242,6 +242,30 @@ impl SourceRow {
     }
 }
 
+/// One artifact truth record, as read from `.atlas/artifacts/<id>.md`.
+///
+/// Used by identity migrations that must rewrite truth files without going
+/// through the runtime save path.
+#[derive(Debug, Clone)]
+pub struct ArtifactRecord {
+    pub source_id: String,
+    pub session_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub source_type: String,
+    pub label: String,
+    pub content_type: String,
+    pub identity_kind: String,
+    pub identity_value: String,
+    /// Legacy absolute roots from pre-fingerprint truth files.
+    pub repo_roots: Vec<String>,
+    /// Portable repo fingerprints persisted in the truth file.
+    pub repo_fingerprints: Vec<String>,
+    /// Whether the truth file declared `repo_fingerprints` at all.
+    pub has_repo_fingerprints: bool,
+    pub created_at: Option<String>,
+    pub body: String,
+}
+
 /// Lifecycle phase of the retrieval/content index for a given repo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

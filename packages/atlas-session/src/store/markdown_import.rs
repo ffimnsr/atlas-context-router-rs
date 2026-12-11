@@ -301,6 +301,7 @@ fn import_table(
         {
             values.insert("status".to_owned(), SqlValue::Text(status));
         }
+        fill_missing_repo_root(store, &columns, &mut values);
 
         match upsert_row(conn, spec.table, spec.id_column, id, &columns, &values) {
             Ok(()) => report.records += 1,
@@ -321,6 +322,37 @@ fn list_files(store: &MarkdownStore, dir: &str, report: &mut ImportReport) -> Ve
             }
             Vec::new()
         }
+    }
+}
+
+fn local_repo_root(store: &MarkdownStore) -> Option<String> {
+    let root = store.root();
+    // Production layout: `<repo>/.atlas/session.db` -> markdown root is `.atlas`.
+    // Custom `--db` layouts place the database at the repo root, so the
+    // markdown root itself is the repo root.
+    let repo_root = if root.file_name().is_some_and(|name| name == ".atlas") {
+        root.parent()?
+    } else {
+        root
+    };
+    repo_root.to_str().map(str::to_owned)
+}
+
+/// Fill a missing `repo_root` column from the local `.atlas` parent.
+///
+/// Durable markdown omits absolute roots; the derived session tables keep the
+/// local root for scoping and exact-root fallback.
+fn fill_missing_repo_root(
+    store: &MarkdownStore,
+    columns: &[ColumnInfo],
+    values: &mut BTreeMap<String, SqlValue>,
+) {
+    if !columns.iter().any(|column| column.name == "repo_root") || values.contains_key("repo_root")
+    {
+        return;
+    }
+    if let Some(root) = local_repo_root(store) {
+        values.insert("repo_root".to_owned(), SqlValue::Text(root));
     }
 }
 
@@ -549,7 +581,12 @@ fn import_session_events(
         ));
         return;
     };
-    let repo_root = record.frontmatter.get_str("repo_root").unwrap_or("");
+    let repo_root = record
+        .frontmatter
+        .get_str("repo_root")
+        .map(str::to_owned)
+        .or_else(|| local_repo_root(store))
+        .unwrap_or_default();
     let frontend = record.frontmatter.get_str("frontend").unwrap_or("cli");
     let created_at = record
         .frontmatter
@@ -762,7 +799,7 @@ fn import_memoir(store: &MarkdownStore, conn: &Connection, report: &mut ImportRe
 
     let graph_columns = table_columns(conn, "memoir_graphs");
     for (relative, record) in graph_records {
-        match import_memoir_graph(conn, &graph_columns, &record) {
+        match import_memoir_graph(store, conn, &graph_columns, &record) {
             Ok(()) => report.records += 1,
             Err(message) => report
                 .issues
@@ -807,6 +844,7 @@ fn import_memoir(store: &MarkdownStore, conn: &Connection, report: &mut ImportRe
                 values.insert(key.to_owned(), value);
             }
         }
+        fill_missing_repo_root(store, &concept_columns, &mut values);
         match upsert_row(
             conn,
             "memoir_concepts",
@@ -857,6 +895,7 @@ fn import_memoir(store: &MarkdownStore, conn: &Connection, report: &mut ImportRe
 }
 
 fn import_memoir_graph(
+    store: &MarkdownStore,
     conn: &Connection,
     columns: &[ColumnInfo],
     record: &atlas_store_markdown::MarkdownRecord,
@@ -873,6 +912,7 @@ fn import_memoir_graph(
             values.insert(key.to_owned(), value);
         }
     }
+    fill_missing_repo_root(store, columns, &mut values);
     upsert_row(conn, "memoir_graphs", "id", id, columns, &values)
 }
 

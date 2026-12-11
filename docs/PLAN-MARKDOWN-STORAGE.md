@@ -188,22 +188,31 @@ Frontmatter: `id`, `label`, `source_type`, `session_id`, `agent_id`,
 code (review context, investigations). Body is the raw payload. Chunks,
 `chunks_fts`, trigram, and vocabulary indexes are re-derived from the body.
 
-`repo_roots` is display/debug data: it is the absolute root captured at write
-time and is not portable across machines or checkout paths. `repo_fingerprints`
-is the portable scoping anchor — it hashes the registered git remote URL when
-one is known, so scoped reads survive a repo move. Rebuilds preserve
-`created_at` and keep both fingerprint sets, adding the current root's
-fingerprint for the roots declared in the file.
+`repo_roots` is local-only derived data in `context.db`: the absolute root is
+display/debug provenance and an exact-path fallback, never a durable truth
+field. Durable artifact markdown stores only `repo_fingerprints` (the portable
+scoping anchor — it hashes the registered git remote URL when one is known), so
+multi-user checkouts do not commit usernames or workspace layouts. Legacy truth
+files that still declare `repo_roots` are read once and rewritten without them
+on the next rebuild.
 
 Artifact identity: `identity_kind = artifact_label`. Hook, handoff, wake, and
 review artifacts build `identity_value` as `{portable_seed}:{label}`, where the
-seed is the registered remote-derived repo fingerprint (`repo_fp_…`) and falls
-back to the normalized repo root only when the registry knows no remote. The
-seed never embeds an absolute root when a portable fingerprint is available, so
-a recurring label generates the same `source_id` after a checkout move.
-Existing artifacts keep their historical `identity_value`, and therefore their
-ids; renumbering them is a separate, explicit migration that must rewrite
-references (`chunks.chunk_id`, resume snapshots, URIs, experience edges).
+seed is always a repo fingerprint: the registered remote-derived fingerprint
+(`repo_fp_…`) when the registry knows a remote, otherwise the path-derived
+fingerprint (still only a hash). A plaintext workspace path is never embedded,
+so a recurring label generates the same `source_id` after a checkout move when
+a remote is registered, and never exposes the user's layout either way.
+Legacy artifacts keep their historical `identity_value`, and therefore their
+ids; `atlas index migrate-identity` is the explicit migration that rekeys them
+and rewrites references (`chunks.chunk_id`, resume snapshots, URIs, experience
+edges). References inside artifact payloads are content-addressed copies and
+are reported rather than rewritten.
+
+Durable session markdown (`decisions/`, `feedback/`, `memoir/`, `overview/`,
+`sessions/`, `experience/`) also omits `repo_root`. Imports bind the record to
+the local repository (the `.atlas` parent, or the database directory for custom
+`--db` layouts); the derived session tables keep the root for scoping.
 
 ## Derived-only stores
 

@@ -16,6 +16,7 @@ mod health;
 mod history;
 mod hook;
 mod index_cmd;
+mod index_identity;
 mod init_wizard;
 mod insights;
 mod maintenance;

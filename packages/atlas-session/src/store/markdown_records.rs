@@ -166,7 +166,7 @@ pub(super) fn sync_decisions(store: &MarkdownStore, conn: &Connection) -> Result
             ));
             Ok(body)
         },
-        &[],
+        &["repo_root"],
     )
 }
 
@@ -186,7 +186,7 @@ pub(super) fn sync_feedback(store: &MarkdownStore, conn: &Connection) -> Result<
             body.push_str(&render_section("Correction", &text(row, "correction")?));
             Ok(body)
         },
-        &[],
+        &["repo_root"],
     )
 }
 
@@ -251,7 +251,7 @@ pub(super) fn sync_experience(store: &MarkdownStore, conn: &Connection) -> Resul
             ));
             Ok(body)
         },
-        &["query_embedding"],
+        &["query_embedding", "repo_root"],
     )
 }
 
@@ -291,7 +291,7 @@ pub(super) fn sync_overview(store: &MarkdownStore, conn: &Connection) -> Result<
             }
             Ok(body)
         },
-        &[],
+        &["repo_root"],
     )
 }
 
@@ -328,7 +328,7 @@ pub(super) fn sync_memoir(store: &MarkdownStore, conn: &Connection) -> Result<us
                 .join("_graph.md"))
         },
         |row| Ok(render_section("Description", &text(row, "description")?)),
-        &[],
+        &["repo_root"],
     )?;
 
     if !table_exists(conn, "memoir_concepts") {
@@ -361,7 +361,7 @@ pub(super) fn sync_memoir(store: &MarkdownStore, conn: &Connection) -> Result<us
         let relations = concept_relations(conn, &text(row, "id")?)?;
         let mut frontmatter = Frontmatter::new();
         for (index, column) in columns.iter().enumerate() {
-            if column == "graph_name" {
+            if column == "graph_name" || column == "repo_root" {
                 continue;
             }
             let value = match row

@@ -74,6 +74,13 @@ fn decode_string_list_json(raw: Option<String>) -> Vec<String> {
     values
 }
 
+fn placeholders(start: usize, count: usize) -> String {
+    (start..start + count)
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 use rusqlite::{OptionalExtension, params};
 use tracing::{debug, warn};
 
@@ -529,19 +536,19 @@ impl ContentStore {
     /// Fingerprints identifying the artifact's repo scope.
     ///
     /// Fingerprints read from markdown truth are preserved so rebuilds are
-    /// stable, and the portable fingerprint for the current roots is always
-    /// derived and added. The union matters when a root was repaired after a
-    /// move: the truth file may still carry an older fingerprint, but the new
-    /// root's fingerprint must be present for scoped reads to find the row.
+    /// stable, and the fingerprint for the current roots is always derived and
+    /// added. A registered remote yields a portable fingerprint; otherwise the
+    /// path-derived hash is used so plaintext roots are never persisted. The
+    /// union matters when a root was repaired after a move: the truth file may
+    /// still carry an older fingerprint, but the current root's fingerprint must
+    /// be present for scoped reads to find the row.
     fn resolve_repo_fingerprints(&self, repo_roots: &[String], explicit: &[String]) -> Vec<String> {
         let mut fingerprints: BTreeSet<String> = explicit.iter().cloned().collect();
         for root in repo_roots {
             if root.trim().is_empty() {
                 continue;
             }
-            if let Some(fingerprint) = self.repo_scope.portable_fingerprint_for_root(root) {
-                fingerprints.insert(fingerprint);
-            }
+            fingerprints.insert(self.repo_scope.fingerprint_for_root(root));
         }
         fingerprints.into_iter().collect()
     }
@@ -594,10 +601,10 @@ impl ContentStore {
 
     /// Sources whose repo scope no longer resolves to `repo_root`.
     ///
-    /// A row is reported when it has no portable fingerprint and none of its
-    /// recorded `repo_roots` is the current root or a registered root. Such
-    /// rows were written under a root that no longer exists (typically after
-    /// moving the checkout between machines) and are only reachable by
+    /// A row is reported when none of its recorded `repo_roots` and none of its
+    /// `repo_fingerprints` resolves to the current root or a registered root.
+    /// Such rows were written under a root that no longer exists (typically
+    /// after moving the checkout between machines) and are only reachable by
     /// filtering their exact old root.
     ///
     /// Returns `(total_matches, sample_source_ids)`.
@@ -614,21 +621,33 @@ impl ContentStore {
         if known_roots.is_empty() {
             return Ok((0, Vec::new()));
         }
+        let mut known_fingerprints = BTreeSet::new();
+        for root in &known_roots {
+            known_fingerprints.extend(self.repo_scope.fingerprints_for_root(root));
+        }
 
-        let placeholders = (1..=known_roots.len())
-            .map(|index| format!("?{index}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let predicate = format!(
-            "json_array_length(COALESCE(repo_fingerprints_json, '[]')) = 0
-             AND json_array_length(COALESCE(repo_roots_json, '[]')) > 0
+        let root_placeholders = placeholders(1, known_roots.len());
+        let mut predicate = format!(
+            "json_array_length(COALESCE(repo_roots_json, '[]')) > 0
              AND NOT EXISTS (
                  SELECT 1 FROM json_each(COALESCE(repo_roots_json, '[]'))
-                 WHERE value IN ({placeholders})
+                 WHERE value IN ({root_placeholders})
              )"
         );
+        if !known_fingerprints.is_empty() {
+            let fingerprint_placeholders =
+                placeholders(known_roots.len() + 1, known_fingerprints.len());
+            predicate.push_str(&format!(
+                "
+             AND NOT EXISTS (
+                 SELECT 1 FROM json_each(COALESCE(repo_fingerprints_json, '[]'))
+                 WHERE value IN ({fingerprint_placeholders})
+             )"
+            ));
+        }
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
-        let known: Vec<String> = known_roots.into_iter().collect();
+        let mut known: Vec<String> = known_roots.into_iter().collect();
+        known.extend(known_fingerprints);
 
         let total: i64 = self
             .conn

@@ -32,6 +32,30 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Rewrite every session ledger from the derived tables.
+    ///
+    /// Durable session markdown omits absolute roots; this drops legacy
+    /// `repo_root` frontmatter after an upgrade or a repo move. Returns the
+    /// number of ledgers rewritten.
+    pub fn rewrite_session_markdown(&mut self) -> Result<usize> {
+        let session_ids = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT session_id FROM session_meta ORDER BY session_id")
+                .map_err(|e| AtlasError::Db(e.to_string()))?;
+            stmt.query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| AtlasError::Db(e.to_string()))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|e| AtlasError::Db(e.to_string()))?
+        };
+        let mut rewritten = 0usize;
+        for session_id in session_ids {
+            super::markdown_session::rewrite_session(&self.markdown, &self.conn, &session_id)?;
+            rewritten += 1;
+        }
+        Ok(rewritten)
+    }
+
     pub fn get_session_meta(&self, session_id: &SessionId) -> Result<Option<SessionMeta>> {
         self.conn
             .query_row(

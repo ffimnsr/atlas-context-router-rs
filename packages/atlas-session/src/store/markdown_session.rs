@@ -66,7 +66,7 @@ pub(super) fn fence_for(payload: &str) -> String {
 fn meta_frontmatter(meta: &SessionMeta) -> Frontmatter {
     let mut frontmatter = Frontmatter::new();
     frontmatter.set("session_id", Value::str(meta.session_id.as_str()));
-    frontmatter.set("repo_root", Value::str(meta.repo_root.clone()));
+    // Absolute roots are local-only; session markdown is portable.
     frontmatter.set("frontend", Value::str(meta.frontend.clone()));
     frontmatter.set(
         "worktree_id",

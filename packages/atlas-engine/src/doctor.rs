@@ -461,7 +461,7 @@ pub fn artifact_repo_scope_check(db_path: &str, repo_root: &str) -> DoctorCheck 
         Ok((total, sample)) => DoctorCheck::fail(
             "artifact_repo_scope",
             format!(
-                "{total} artifact(s) scoped to an unregistered repo root and lacking a portable fingerprint (e.g. {}); rewrite their `repo_roots` to the current root and run `atlas index rebuild`",
+                "{total} artifact(s) whose repo roots and fingerprints no longer resolve to this repository (e.g. {}); rewrite the artifact scope to the current root and run `atlas index rebuild`",
                 sample.join(", ")
             ),
             Some("stale_artifact_repo_scope"),

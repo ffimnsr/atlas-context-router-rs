@@ -7,9 +7,6 @@ agent_id: null
 content_type: text/plain
 identity_kind: artifact_label
 identity_value: Feedback FTS trigger fix + migration state
-repo_roots:
-  - /Users/pastel/Projects/atlas-context-router-rs
-repo_ids: []
 repo_fingerprints:
   - repo_fp_a4fb107a063ac068
 created_at: 2026-11-20T12:32:24.309325234Z

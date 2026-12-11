@@ -1,6 +1,5 @@
 ---
 id: b54cefd9aaccbc46ee5d0b4e3082cec9150b80b88c1236ae81bdf7babebac695
-repo_root: /home/pastel/Projects/atlas-context-router-rs
 session_id: null
 tool_name: analyze_architecture
 analysis_kind: ""

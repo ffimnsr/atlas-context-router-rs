@@ -40,6 +40,7 @@ mod memory_patch;
 mod memory_recall;
 mod memory_recall_aux;
 mod overview;
+mod reference_migration;
 mod resume;
 #[cfg(test)]
 mod tests;

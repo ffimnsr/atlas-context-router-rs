@@ -37,7 +37,14 @@ impl RepoScope {
     /// Load the registry that owns `atlas_dir`. Missing or unreadable
     /// registries resolve to an empty scope; exact-root filters still apply.
     pub(crate) fn load(atlas_dir: &Path) -> Self {
-        let Some(repo_root) = atlas_dir.parent() else {
+        let repo_root = if atlas_dir.file_name().is_some_and(|name| name == ".atlas") {
+            // Production layout: `<repo>/.atlas/context.db`.
+            atlas_dir.parent()
+        } else {
+            // Custom `--db` layout: the database lives at the repo root.
+            Some(atlas_dir)
+        };
+        let Some(repo_root) = repo_root else {
             return Self::default();
         };
         let Some(repo_root) = Utf8Path::from_path(repo_root) else {
@@ -105,19 +112,32 @@ impl RepoScope {
         roots
     }
 
-    /// The portable fingerprint to persist for new artifacts at `root`.
+    /// The fingerprint persisted with artifacts for `root`.
     ///
-    /// Only a registry-derived remote fingerprint is portable; the path-derived
-    /// fingerprint is deliberately not persisted because it would not survive a
-    /// move. `None` means the registry does not know a remote for this root, in
-    /// which case scoped reads fall back to exact-root matching.
-    pub(crate) fn portable_fingerprint_for_root(&self, root: &str) -> Option<String> {
+    /// The registry's remote-derived fingerprint wins because it is portable.
+    /// When no remote is registered the path-derived fingerprint is used, so a
+    /// plaintext workspace path is never persisted in durable markdown.
+    pub(crate) fn fingerprint_for_root(&self, root: &str) -> String {
         let path_fingerprint = stable_repo_fingerprint(Utf8Path::new(root), None);
-        let fingerprints = self.root_fingerprints.get(root)?;
-        fingerprints
-            .iter()
-            .find(|fingerprint| **fingerprint != path_fingerprint)
-            .cloned()
+        if let Some(fingerprints) = self.root_fingerprints.get(root)
+            && let Some(remote_fingerprint) = fingerprints
+                .iter()
+                .find(|fingerprint| **fingerprint != path_fingerprint)
+        {
+            return remote_fingerprint.clone();
+        }
+        path_fingerprint
+    }
+
+    /// Registered roots that resolve to any of `fingerprints`.
+    pub(crate) fn roots_for_fingerprints(&self, fingerprints: &[String]) -> BTreeSet<String> {
+        let mut roots = BTreeSet::new();
+        for fingerprint in fingerprints {
+            if let Some(aliases) = self.fingerprint_roots.get(fingerprint) {
+                roots.extend(aliases.iter().cloned());
+            }
+        }
+        roots
     }
 
     /// Resolve requested roots into the roots and fingerprints a filter should
@@ -242,27 +262,41 @@ mod tests {
     }
 
     #[test]
-    fn portable_fingerprint_requires_a_registered_remote() {
+    fn fingerprint_for_root_prefers_remote_and_never_exposes_a_path() {
         let mut registry = RepoRegistry::new("repo_x".to_owned());
         registry.upsert(registration("/repo/a", Some("git@example.com:acme/ee.git")));
         registry.upsert(registration("/repo/no-remote", None));
         let scope = RepoScope::from_registry(&registry);
 
         assert_eq!(
-            scope.portable_fingerprint_for_root("/repo/a"),
-            Some(stable_repo_fingerprint(
+            scope.fingerprint_for_root("/repo/a"),
+            stable_repo_fingerprint(
                 Utf8Path::new("/repo/a"),
                 Some("git@example.com:acme/ee.git")
-            ))
+            )
         );
+        let no_remote = scope.fingerprint_for_root("/repo/no-remote");
+        let unregistered = scope.fingerprint_for_root("/unregistered/repo");
+        for fingerprint in [no_remote, unregistered] {
+            assert!(fingerprint.starts_with("repo_fp_"));
+            assert!(!fingerprint.contains("/repo"));
+        }
         assert_eq!(
-            scope.portable_fingerprint_for_root("/repo/no-remote"),
-            None,
-            "a path-derived fingerprint is not portable and must not be persisted"
+            scope.fingerprint_for_root("/repo/no-remote"),
+            stable_repo_fingerprint(Utf8Path::new("/repo/no-remote"), None)
         );
-        assert_eq!(
-            scope.portable_fingerprint_for_root("/unregistered/repo"),
-            None
-        );
+    }
+
+    #[test]
+    fn roots_for_fingerprints_resolves_registered_aliases() {
+        let mut registry = RepoRegistry::new("repo_x".to_owned());
+        registry.upsert(registration("/repo/a", Some("git@example.com:acme/ee.git")));
+        registry.upsert(registration("/repo/b", Some("git@example.com:acme/ee.git")));
+        let scope = RepoScope::from_registry(&registry);
+        let fingerprint = scope.fingerprint_for_root("/repo/a");
+
+        let roots = scope.roots_for_fingerprints(&[fingerprint]);
+        assert!(roots.contains("/repo/a"));
+        assert!(roots.contains("/repo/b"));
     }
 }
