@@ -398,7 +398,11 @@ mod tests {
     fn safe_fts_query() -> impl Strategy<Value = String> {
         // Terms interleaved with optional `OR`s, guaranteeing every operator
         // has a real term on both sides (bare/edge operators are unsafe).
-        let term = string_regex(r"[A-Za-z0-9_]{1,8}\*?").unwrap();
+        let term = string_regex(r"[A-Za-z0-9_]{1,8}\*?")
+            .unwrap()
+            .prop_filter("term must not be a bare FTS5 operator", |term| {
+                !FTS5_BARE_OPERATORS.contains(&term.as_str())
+            });
         (
             proptest::collection::vec(term, 2..7),
             proptest::collection::vec(any::<bool>(), 1..6),
