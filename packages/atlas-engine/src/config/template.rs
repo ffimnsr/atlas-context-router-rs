@@ -154,15 +154,12 @@ impl Config {
             active_mode,
         ));
 
-        lines.extend(render_section(
+        lines.extend(render_section_with_empty_keys(
             "search.embedding",
             &[
                 (
                     "url",
-                    render_optional_example_string(
-                        active.search.embedding.url.as_deref(),
-                        "http://localhost:11434",
-                    ),
+                    render_optional_string(active.search.embedding.url.as_deref()),
                 ),
                 ("model", format!("\"{}\"", active.search.embedding.model)),
                 (
@@ -179,7 +176,12 @@ impl Config {
                 ),
             ],
             active_mode,
+            &["url"],
         ));
+        lines.push(
+            "# Leave url empty to disable embeddings; set your backend URL to enable hybrid search."
+                .to_owned(),
+        );
 
         lines.extend(render_section(
             "analysis",
@@ -811,7 +813,6 @@ impl Config {
                 config.search.hybrid_enabled = true;
                 config.search.top_k_fts = 80;
                 config.search.top_k_vector = 80;
-                config.search.embedding.url = Some("http://localhost:11434".to_owned());
                 config.analysis.dead_code_certainty_threshold = "medium".to_owned();
                 config.analysis.refactor_safety_threshold = 0.6;
                 config.insights.large_function_loc = 60;
@@ -863,11 +864,21 @@ impl Config {
 }
 
 fn render_section(name: &str, fields: &[(&str, String)], active: bool) -> Vec<String> {
+    render_section_with_empty_keys(name, fields, active, &[])
+}
+
+fn render_section_with_empty_keys(
+    name: &str,
+    fields: &[(&str, String)],
+    active: bool,
+    keep_empty_keys: &[&str],
+) -> Vec<String> {
     let mut lines = vec![format!("[{name}]")];
     for (key, value) in fields {
         // Unset optionals render as the empty-string literal; emitting
-        // `key = ""` would produce config that fails validation on load.
-        if value == "\"\"" {
+        // `key = ""` would produce config that fails validation on load unless
+        // the key explicitly allows an empty value.
+        if value == "\"\"" && !keep_empty_keys.contains(key) {
             continue;
         }
         if active {

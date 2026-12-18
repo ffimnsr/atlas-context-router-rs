@@ -579,6 +579,39 @@ fn init_creates_graph_content_and_session_databases() {
 }
 
 #[test]
+fn build_bootstraps_missing_config_and_state_dir() {
+    let repo = setup_fixture_repo();
+
+    run_atlas(repo.path(), &["build"]);
+
+    let atlas_dir = repo.path().join(".atlas");
+    let config_text = fs::read_to_string(atlas_dir.join("config.toml"))
+        .expect("build must write config.toml when missing");
+    assert!(config_text.contains("# profile = \"auto\""));
+    assert!(config_text.contains("[search.embedding]\nurl = \"\""));
+    assert!(!config_text.contains("http://localhost:11434"));
+    assert!(atlas_dir.join(".gitignore").is_file());
+    assert!(atlas_dir.join("context.db").is_file());
+    assert!(atlas_dir.join("session.db").is_file());
+    assert!(atlas_dir.join("agent").join("mcp.json").is_file());
+    assert!(atlas_dir.join("worldtree.db").is_file());
+}
+
+#[test]
+fn build_dry_run_without_config_writes_no_state_dir() {
+    let repo = setup_fixture_repo();
+
+    let build = read_json_data_output(
+        "build",
+        run_atlas(repo.path(), &["--json", "build", "--dry-run"]),
+    );
+
+    assert_eq!(build["dry_run"], json!(true));
+    assert!(!repo.path().join(".atlas").join("config.toml").exists());
+    assert!(!repo.path().join(".atlas").join(".gitignore").exists());
+}
+
+#[test]
 fn init_full_profile_writes_active_config_template() {
     let repo = setup_fixture_repo();
 
@@ -592,8 +625,8 @@ fn init_full_profile_writes_active_config_template() {
     assert_eq!(data["config_profile"], json!("full"));
     assert!(config_text.contains("# profile = \"full\""));
     assert!(config_text.contains("hybrid_enabled = true"));
-    assert!(config_text.contains("[search.embedding]"));
-    assert!(config_text.contains("url = \"http://localhost:11434\""));
+    assert!(config_text.contains("[search.embedding]\nurl = \"\""));
+    assert!(!config_text.contains("http://localhost:11434"));
     assert!(config_text.contains("build_graph = 900000"));
     assert!(config_text.contains("update_graph = 900000"));
     assert!(config_text.contains("get_review_context = 120000"));
@@ -625,6 +658,8 @@ fn init_auto_profile_writes_tuned_active_config() {
     assert!(config_text.contains("max_files_per_run = "));
     assert!(config_text.contains("worker_threads = "));
     assert!(config_text.contains("ignore_files = [\"*.md\", \"*.json\"]"));
+    assert!(config_text.contains("[search.embedding]\nurl = \"\""));
+    assert!(!config_text.contains("http://localhost:11434"));
     assert!(config_text.contains("est_build="));
 
     // Re-running init is non-destructive: existing config is never overwritten

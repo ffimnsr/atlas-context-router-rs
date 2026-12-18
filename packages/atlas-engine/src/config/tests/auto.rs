@@ -153,6 +153,15 @@ fn rendered_auto_template_loads_back_as_valid_config() {
     assert_eq!(loaded.mcp.worker_threads, 16);
     assert!(content.contains("# profile = \"auto\""));
     assert!(content.contains("est_build="));
+    assert!(content.contains("[search.embedding]\nurl = \"\""));
+    assert!(!content.contains("http://localhost:11434"));
+    assert!(
+        loaded
+            .embedding_backend()
+            .expect("embedding backend")
+            .is_none(),
+        "blank embedding URL must disable the backend"
+    );
 
     // Tuned values are active, not commented.
     assert!(content.contains("max_wall_time_ms = 64000"));

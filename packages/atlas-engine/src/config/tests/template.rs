@@ -9,7 +9,8 @@ fn render_template_minimal_comments_all_keys() {
     let template = Config::render_template(ConfigTemplateProfile::Minimal).expect("template");
 
     assert!(template.contains("# parse_batch_size = 64"));
-    assert!(template.contains("[search.embedding]\n# url = \"http://localhost:11434\""));
+    assert!(template.contains("[search.embedding]\n# url = \"\""));
+    assert!(!template.contains("http://localhost:11434"));
     assert!(template.contains("[insights]\n# large_function_loc = 80"));
     assert!(template.contains("# repeated_call_chain_min_length = 3"));
     assert!(template.contains("# outlier_percentile_cutoff = 95"));
@@ -42,7 +43,8 @@ fn render_template_full_activates_keys() {
     assert!(template.contains("update_graph = 900000"));
     assert!(template.contains("get_review_context = 120000"));
     assert!(template.contains("hybrid_enabled = true"));
-    assert!(template.contains("[search.embedding]\nurl = \"http://localhost:11434\""));
+    assert!(template.contains("[search.embedding]\nurl = \"\""));
+    assert!(!template.contains("http://localhost:11434"));
     assert!(template.contains("[insights]\nlarge_function_loc = 60"));
     assert!(template.contains("repeated_call_chain_min_length = 4"));
     assert!(template.contains("outlier_percentile_cutoff = 90"));
@@ -145,7 +147,8 @@ fn write_template_uses_selected_profile() {
         fs::read_to_string(dir.path().join(crate::paths::ATLAS_CONFIG)).expect("read config");
     assert!(text.contains("# profile = \"full\""));
     assert!(text.contains("hybrid_enabled = true"));
-    assert!(text.contains("url = \"http://localhost:11434\""));
+    assert!(text.contains("[search.embedding]\nurl = \"\""));
+    assert!(!text.contains("http://localhost:11434"));
     assert!(text.contains("large_function_loc = 60"));
     assert!(text.contains("repeated_call_chain_min_length = 4"));
 }

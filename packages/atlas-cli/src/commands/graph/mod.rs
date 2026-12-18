@@ -1,3 +1,4 @@
+mod bootstrap;
 mod build;
 mod init;
 mod progress;

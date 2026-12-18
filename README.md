@@ -42,6 +42,9 @@ from detected cores/RAM and the repo's tracked file count — build wall-time an
 byte budgets, MCP worker threads, context/search limits, and an insights
 ignore-list for docs/data files. All tuned values stay within policy safe maxima;
 `minimal`, `standard`, and `full` templates remain available via `--profile`.
+The generated config leaves `search.embedding.url` empty; set it to your backend
+URL only when you want embeddings. Running `atlas build` on a repo with no
+`.atlas/config.toml` bootstraps the same `.atlas/` layout and `.gitignore` first.
 
 Review recent work against mainline:
 

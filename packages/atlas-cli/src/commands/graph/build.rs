@@ -104,6 +104,10 @@ pub fn run_build(cli: &Cli) -> Result<()> {
         let repo_root_path = Utf8Path::new(&repo).to_owned();
         let db_path = db_path(cli, &repo);
 
+        if !dry_run {
+            super::bootstrap::ensure_initialized_for_build(&repo, &db_path)?;
+        }
+
         let config = atlas_engine::Config::load(&atlas_engine::paths::atlas_dir(&repo))?;
         let build_budget = config.build_run_budget()?;
         let auto_embed = !dry_run && auto_embed_enabled(&config);
