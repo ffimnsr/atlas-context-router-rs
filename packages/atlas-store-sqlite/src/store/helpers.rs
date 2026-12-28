@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use atlas_core::{
     AtlasError, Edge, EdgeKind, Node, NodeId, NodeKind, ParsedFile, RepoProvenance, Result,
 };
@@ -20,6 +22,45 @@ pub(super) fn canonicalize_repo_path(path: &str) -> Result<String> {
     CanonicalRepoPath::from_repo_relative(path)
         .map(|path| path.as_str().to_owned())
         .map_err(|err| AtlasError::Other(format!("invalid repo-relative path '{path}': {err}")))
+}
+
+/// Validate a `ParsedFile` in place and borrow it without deep-cloning its
+/// `nodes` and `edges` when all paths are already canonical.
+pub(super) fn ensure_parsed_file_canonical<'a>(
+    file: &'a ParsedFile,
+) -> Result<Cow<'a, ParsedFile>> {
+    let canonical_path = canonicalize_repo_path(&file.path)?;
+    if canonical_path == file.path {
+        let mut all_canonical = true;
+        for node in &file.nodes {
+            if node.file_path != canonical_path {
+                let normalized_node_path = canonicalize_repo_path(&node.file_path)?;
+                if normalized_node_path != canonical_path {
+                    return Err(AtlasError::Other(format!(
+                        "node file_path '{}' does not match file '{}'",
+                        node.file_path, canonical_path
+                    )));
+                }
+                all_canonical = false;
+                break;
+            }
+        }
+        if all_canonical {
+            for edge in &file.edges {
+                if edge.file_path != canonical_path {
+                    let normalized_edge_path = canonicalize_repo_path(&edge.file_path)?;
+                    if normalized_edge_path != edge.file_path {
+                        all_canonical = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if all_canonical {
+            return Ok(Cow::Borrowed(file));
+        }
+    }
+    Ok(Cow::Owned(canonicalize_parsed_file(file)?))
 }
 
 pub(super) fn canonicalize_graph_slice(

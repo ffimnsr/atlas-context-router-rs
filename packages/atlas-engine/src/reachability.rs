@@ -547,6 +547,15 @@ impl ReachabilityGuard {
         self.weak_edges_rejected += 1;
     }
 
+    /// Merge counters recorded by a read-only parallel worker into this guard.
+    pub(crate) fn merge_delta(&mut self, delta: ReachabilityDelta) {
+        self.weak_edges_accepted += delta.weak_edges_accepted;
+        self.weak_edges_rejected += delta.weak_edges_rejected;
+        for (reason, count) in delta.unknown_reasons {
+            *self.unknown_reasons.entry(reason).or_insert(0) += count;
+        }
+    }
+
     /// Snapshot guard statistics for build/update/doctor output.
     pub fn summary(&self) -> ReachabilitySummary {
         ReachabilitySummary {
@@ -563,6 +572,32 @@ impl ReachabilityGuard {
             weak_edges_rejected: self.weak_edges_rejected,
             budget_exhausted: self.budget_exhausted,
         }
+    }
+}
+
+/// Per-worker reachability counters merged back into `ReachabilityGuard`
+/// in deterministic file order after parallel call resolution.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ReachabilityDelta {
+    pub(crate) weak_edges_accepted: usize,
+    pub(crate) weak_edges_rejected: usize,
+    pub(crate) unknown_reasons: BTreeMap<String, usize>,
+}
+
+impl ReachabilityDelta {
+    pub(crate) fn record_decision(&mut self, result: &ReachabilityResult) {
+        match result {
+            ReachabilityResult::Reachable => self.weak_edges_accepted += 1,
+            ReachabilityResult::Unreachable => self.weak_edges_rejected += 1,
+            ReachabilityResult::Unknown { reason } => {
+                self.weak_edges_accepted += 1;
+                *self.unknown_reasons.entry(reason.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    pub(crate) fn record_rejected(&mut self) {
+        self.weak_edges_rejected += 1;
     }
 }
 

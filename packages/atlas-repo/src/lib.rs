@@ -23,7 +23,7 @@ pub use files::{
     collect_supported_files, collect_supported_files_with_stats, estimate_tracked_files,
     glob_match, load_atlasignore, should_ignore,
 };
-pub use hash::hash_file;
+pub use hash::{hash_bytes, hash_file};
 pub use owners::{PackageOwners, WorkspaceRoot, discover_package_owners};
 pub use path::{
     CanonicalRepoPath, NormalizedRepoPath, RepoPathError, canonical_absolute_path,

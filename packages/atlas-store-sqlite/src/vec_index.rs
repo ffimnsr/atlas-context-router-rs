@@ -187,6 +187,23 @@ pub(crate) fn delete_ids(conn: &Connection, ids: &[i64]) -> rusqlite::Result<()>
     Ok(())
 }
 
+/// Delete vec0 rows for one repo before its chunks are removed.
+pub(crate) fn delete_for_repo(conn: &Connection, source_repo_id: &str) -> rusqlite::Result<()> {
+    let tables = vector_tables(conn)?;
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id FROM retrieval_chunks
+         WHERE source_repo_id = ?1 AND embedding IS NOT NULL",
+    )?;
+    let ids: Vec<i64> = stmt
+        .query_map(params![source_repo_id], |row| row.get(0))?
+        .filter_map(Result::ok)
+        .collect();
+    delete_ids(conn, &ids)
+}
+
 /// Delete vec0 rows for one repo-scoped node before its chunks are removed.
 pub(crate) fn delete_for_node(
     conn: &Connection,

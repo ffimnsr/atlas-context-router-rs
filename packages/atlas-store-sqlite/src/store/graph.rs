@@ -132,7 +132,7 @@ impl Store {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                         language, parent_name, params, return_type, modifiers,
                         is_test, file_hash, extra_json
@@ -428,7 +428,7 @@ impl Store {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, kind, source_qualified, target_qualified, file_path,
                         line, confidence, confidence_tier, extra_json
                  FROM edges WHERE source_repo_id = ?1 AND file_path = ?2",
@@ -447,7 +447,7 @@ impl Store {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                         language, parent_name, params, return_type, modifiers,
                         is_test, file_hash, extra_json
@@ -475,7 +475,7 @@ impl Store {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                         language, parent_name, params, return_type, modifiers,
                         is_test, file_hash, extra_json

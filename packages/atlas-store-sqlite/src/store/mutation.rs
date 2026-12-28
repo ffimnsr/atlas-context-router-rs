@@ -164,6 +164,105 @@ impl Store {
         }
     }
 
+    /// Atomically remove every file, node, FTS row, edge, and retrieval chunk
+    /// belonging to `source_repo_id` in a single transaction.
+    ///
+    /// Preserves rows owned by sibling repositories in multi-repo databases.
+    pub fn clear_repo_graph(&mut self, source_repo_id: &str) -> Result<usize> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+
+        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
+
+        let result: Result<usize> = (|| {
+            let has_other_repos: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM nodes WHERE source_repo_id <> ?1)
+                         OR EXISTS(SELECT 1 FROM files WHERE source_repo_id <> ?1)
+                         OR EXISTS(SELECT 1 FROM edges WHERE source_repo_id <> ?1)
+                         OR EXISTS(SELECT 1 FROM retrieval_chunks WHERE source_repo_id <> ?1)",
+                    params![source_repo_id],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+
+            let _ = crate::vec_index::delete_for_repo(&self.conn, source_repo_id);
+
+            let files_removed = if has_other_repos {
+                self.conn
+                    .execute(
+                        "INSERT INTO nodes_fts(nodes_fts, rowid,
+                                 qualified_name, name, kind, file_path, language,
+                                 params, return_type, modifiers, rationale)
+                         SELECT 'delete', id, qualified_name, name, kind, file_path, language,
+                                params, return_type, modifiers, rationale
+                         FROM nodes
+                         WHERE source_repo_id = ?1",
+                        params![source_repo_id],
+                    )
+                    .map_err(db_err)?;
+                self.conn
+                    .execute(
+                        "DELETE FROM retrieval_chunks WHERE source_repo_id = ?1",
+                        params![source_repo_id],
+                    )
+                    .map_err(db_err)?;
+                self.conn
+                    .execute(
+                        "DELETE FROM edges WHERE source_repo_id = ?1",
+                        params![source_repo_id],
+                    )
+                    .map_err(db_err)?;
+                self.conn
+                    .execute(
+                        "DELETE FROM nodes WHERE source_repo_id = ?1",
+                        params![source_repo_id],
+                    )
+                    .map_err(db_err)?;
+                self.conn
+                    .execute(
+                        "DELETE FROM files WHERE source_repo_id = ?1",
+                        params![source_repo_id],
+                    )
+                    .map_err(db_err)?
+            } else {
+                // Single-repo database: unqualified DELETE triggers SQLite's
+                // truncate optimization, dropping table and index B-trees
+                // without per-row index removal.
+                self.conn
+                    .execute("DELETE FROM retrieval_chunks", [])
+                    .map_err(db_err)?;
+                self.conn.execute("DELETE FROM edges", []).map_err(db_err)?;
+                self.conn.execute("DELETE FROM nodes", []).map_err(db_err)?;
+                let files_removed = self.conn.execute("DELETE FROM files", []).map_err(db_err)?;
+                // External-content FTS5 table is now backed by an empty `nodes`
+                // table; `rebuild` clears the entire inverted index in O(1).
+                self.conn
+                    .execute("INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')", [])
+                    .map_err(db_err)?;
+                files_removed
+            };
+
+            Ok(files_removed)
+        })();
+
+        match result {
+            Ok(files_removed) => {
+                self.conn.execute_batch("COMMIT").map_err(db_err)?;
+                self.invalidate_trie_cache();
+                info!(
+                    source_repo_id,
+                    files_removed, "cleared repository graph in single transaction"
+                );
+                Ok(files_removed)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
     pub fn delete_file_graph_for_repo(&mut self, source_repo_id: &str, path: &str) -> Result<()> {
         let path = canonicalize_repo_path(path)?;
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
@@ -678,5 +777,199 @@ impl Store {
             "renamed file graph"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atlas_core::{Edge, EdgeKind, NodeId, NodeKind, ParsedFile};
+
+    fn sample_parsed_file(path: &str, sym: &str, rationale: &str) -> ParsedFile {
+        let qn = format!("{path}::fn::{sym}");
+        ParsedFile {
+            path: path.to_owned(),
+            language: Some("rust".to_owned()),
+            hash: format!("hash_{sym}"),
+            size: Some(64),
+            nodes: vec![
+                Node {
+                    id: NodeId::UNSET,
+                    kind: NodeKind::File,
+                    name: path.to_owned(),
+                    qualified_name: path.to_owned(),
+                    file_path: path.to_owned(),
+                    line_start: 1,
+                    line_end: 10,
+                    language: "rust".to_owned(),
+                    parent_name: None,
+                    params: None,
+                    return_type: None,
+                    modifiers: None,
+                    is_test: false,
+                    file_hash: format!("hash_{sym}"),
+                    extra_json: serde_json::Value::Null,
+                    repo_provenance: None,
+                },
+                Node {
+                    id: NodeId::UNSET,
+                    kind: NodeKind::Function,
+                    name: sym.to_owned(),
+                    qualified_name: qn.clone(),
+                    file_path: path.to_owned(),
+                    line_start: 2,
+                    line_end: 8,
+                    language: "rust".to_owned(),
+                    parent_name: Some(path.to_owned()),
+                    params: Some("()".to_owned()),
+                    return_type: None,
+                    modifiers: None,
+                    is_test: false,
+                    file_hash: format!("hash_{sym}"),
+                    extra_json: serde_json::json!({
+                        "rationale": [{"line": 1, "kind": "doc", "text": rationale}]
+                    }),
+                    repo_provenance: None,
+                },
+            ],
+            edges: vec![Edge {
+                id: 0,
+                kind: EdgeKind::Contains,
+                source_qn: path.to_owned(),
+                target_qn: qn,
+                file_path: path.to_owned(),
+                line: Some(2),
+                confidence: 1.0,
+                confidence_tier: Some("definite".to_owned()),
+                extra_json: serde_json::Value::Null,
+                repo_provenance: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn clear_repo_graph_preserves_sibling_repo_and_clears_fts_edges_chunks() {
+        let mut store = Store::open(":memory:").unwrap();
+        let pf_a = sample_parsed_file("src/a.rs", "alpha_only", "alpha rationale token");
+        let pf_b = sample_parsed_file("src/b.rs", "beta_only", "beta rationale token");
+
+        store
+            .replace_files_transactional_for_repo("repo_a", std::slice::from_ref(&pf_a))
+            .unwrap();
+        store
+            .replace_chunks_for_parsed_files("repo_a", std::slice::from_ref(&pf_a))
+            .unwrap();
+        store
+            .replace_files_transactional_for_repo("repo_b", std::slice::from_ref(&pf_b))
+            .unwrap();
+        store
+            .replace_chunks_for_parsed_files("repo_b", std::slice::from_ref(&pf_b))
+            .unwrap();
+
+        let removed = store.clear_repo_graph("repo_a").unwrap();
+        assert_eq!(removed, 1);
+
+        assert!(store.file_hashes_for_repo("repo_a").unwrap().is_empty());
+        assert!(
+            store
+                .nodes_by_file_for_repo("repo_a", "src/a.rs")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .edges_by_file_for_repo("repo_a", "src/a.rs")
+                .unwrap()
+                .is_empty()
+        );
+        let fts_hits = |term: &str| -> i64 {
+            store
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM nodes_fts WHERE nodes_fts MATCH ?1",
+                    [term],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(fts_hits("alpha_only"), 0);
+
+        let repo_a_chunks: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM retrieval_chunks WHERE source_repo_id = 'repo_a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(repo_a_chunks, 0);
+
+        // Sibling repo must stay completely intact.
+        assert_eq!(store.file_hashes_for_repo("repo_b").unwrap().len(), 1);
+        assert_eq!(
+            store
+                .nodes_by_file_for_repo("repo_b", "src/b.rs")
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            store
+                .edges_by_file_for_repo("repo_b", "src/b.rs")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(fts_hits("beta_only"), 1);
+
+        let repo_b_chunks: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM retrieval_chunks WHERE source_repo_id = 'repo_b'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(repo_b_chunks, 2);
+
+        store
+            .conn
+            .execute(
+                "INSERT INTO nodes_fts(nodes_fts) VALUES('integrity-check')",
+                [],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn clear_repo_graph_single_repo_fast_rebuild_clears_fts() {
+        let mut store = Store::open(":memory:").unwrap();
+        let pf = sample_parsed_file("src/only.rs", "solo_fn", "solo rationale");
+        store
+            .replace_files_transactional_for_repo("repo_only", std::slice::from_ref(&pf))
+            .unwrap();
+        store
+            .replace_chunks_for_parsed_files("repo_only", std::slice::from_ref(&pf))
+            .unwrap();
+
+        let removed = store.clear_repo_graph("repo_only").unwrap();
+        assert_eq!(removed, 1);
+        assert!(store.file_hashes_for_repo("repo_only").unwrap().is_empty());
+        let solo_hits: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM nodes_fts WHERE nodes_fts MATCH 'solo_fn'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(solo_hits, 0);
+        store
+            .conn
+            .execute(
+                "INSERT INTO nodes_fts(nodes_fts) VALUES('integrity-check')",
+                [],
+            )
+            .unwrap();
     }
 }

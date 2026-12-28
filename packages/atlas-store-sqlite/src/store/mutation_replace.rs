@@ -7,8 +7,10 @@ use tracing::info;
 
 use super::{
     Store,
+    call_lookup::EdgeMutationBatch,
     helpers::{
-        canonicalize_graph_slice, canonicalize_parsed_file, node_rationale_text, row_to_node,
+        canonicalize_graph_slice, canonicalize_repo_path, ensure_parsed_file_canonical,
+        node_rationale_text, row_to_node,
     },
 };
 
@@ -103,7 +105,7 @@ pub(super) fn upsert_repo_provenance_json(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn do_replace_file_graph(
+pub(super) fn do_replace_file_graph(
     conn: &Connection,
     source_repo_id: &str,
     path: &str,
@@ -249,6 +251,21 @@ fn do_replace_file_graph(
             .map_err(db_err)?;
     }
 
+    insert_nodes_and_edges(conn, source_repo_id, nodes, edges, prov_ctx)?;
+    Ok(())
+}
+
+/// Insert nodes (plus FTS5 rows) and edges inside an active transaction using
+/// cached prepared statements.
+pub(super) fn insert_nodes_and_edges(
+    conn: &Connection,
+    source_repo_id: &str,
+    nodes: &[Node],
+    edges: &[atlas_core::Edge],
+    prov_ctx: &ProvenanceContext<'_>,
+) -> Result<()> {
+    let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+
     // Steps 6a + 6b: insert each node then its FTS row.
     if !nodes.is_empty() {
         let mut insert_node = conn
@@ -272,6 +289,7 @@ fn do_replace_file_graph(
 
         for n in nodes {
             let extra = prov_ctx.serialize_extra(&n.extra_json, n.repo_provenance.as_ref())?;
+            let rationale = node_rationale_text(n);
             insert_node
                 .execute(params![
                     n.kind.as_str(),
@@ -289,7 +307,7 @@ fn do_replace_file_graph(
                     n.file_hash,
                     extra.as_ref(),
                     source_repo_id,
-                    node_rationale_text(n),
+                    rationale.as_deref(),
                 ])
                 .map_err(db_err)?;
 
@@ -305,7 +323,7 @@ fn do_replace_file_graph(
                     n.params,
                     n.return_type,
                     n.modifiers,
-                    node_rationale_text(n),
+                    rationale.as_deref(),
                 ])
                 .map_err(db_err)?;
         }
@@ -381,6 +399,111 @@ impl Store {
                     edges = normalized.edges.len(),
                     "replaced file graph"
                 );
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    /// Apply targeted edge updates, deletions, and insertions in a single
+    /// transaction.
+    ///
+    /// Used by `reconcile_call_targets` to update only modified edges by `id`
+    /// instead of deleting and re-inserting every edge in every touched file.
+    pub fn apply_edge_mutations_transactional_for_repo(
+        &mut self,
+        source_repo_id: &str,
+        batch: &EdgeMutationBatch,
+    ) -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        let default_repo_provenance = RepoProvenance::new(source_repo_id.to_owned())
+            .with_repo_fingerprint(format!("repo_fp_{source_repo_id}"));
+        let prov_ctx = ProvenanceContext::new(&default_repo_provenance);
+
+        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
+        let result = (|| -> Result<()> {
+            if !batch.updates.is_empty() {
+                let mut update_edge = self
+                    .conn
+                    .prepare_cached(
+                        "UPDATE edges
+                         SET target_qualified = ?1,
+                             confidence = ?2,
+                             confidence_tier = ?3,
+                             extra_json = ?4
+                         WHERE id = ?5 AND source_repo_id = ?6",
+                    )
+                    .map_err(db_err)?;
+                for upd in &batch.updates {
+                    let extra =
+                        prov_ctx.serialize_extra(&upd.extra_json, upd.repo_provenance.as_ref())?;
+                    update_edge
+                        .execute(params![
+                            upd.target_qn,
+                            upd.confidence,
+                            upd.confidence_tier,
+                            extra.as_ref(),
+                            upd.id,
+                            source_repo_id,
+                        ])
+                        .map_err(db_err)?;
+                }
+            }
+
+            if !batch.delete_ids.is_empty() {
+                let mut delete_edge = self
+                    .conn
+                    .prepare_cached("DELETE FROM edges WHERE id = ?1 AND source_repo_id = ?2")
+                    .map_err(db_err)?;
+                for id in &batch.delete_ids {
+                    delete_edge
+                        .execute(params![id, source_repo_id])
+                        .map_err(db_err)?;
+                }
+            }
+
+            if !batch.inserts.is_empty() {
+                let mut insert_edge = self
+                    .conn
+                    .prepare_cached(
+                        "INSERT INTO edges
+                             (kind, source_qualified, target_qualified, file_path,
+                              line, confidence, confidence_tier, extra_json, source_repo_id)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    )
+                    .map_err(db_err)?;
+                for edge in &batch.inserts {
+                    let canonical_path = canonicalize_repo_path(&edge.file_path)?;
+                    let extra = prov_ctx
+                        .serialize_extra(&edge.extra_json, edge.repo_provenance.as_ref())?;
+                    insert_edge
+                        .execute(params![
+                            edge.kind.as_str(),
+                            edge.source_qn,
+                            edge.target_qn,
+                            canonical_path,
+                            edge.line,
+                            edge.confidence,
+                            edge.confidence_tier,
+                            extra.as_ref(),
+                            source_repo_id,
+                        ])
+                        .map_err(db_err)?;
+                }
+            }
+
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT").map_err(db_err)?;
                 Ok(())
             }
             Err(e) => {
@@ -472,26 +595,19 @@ impl Store {
         }
         let normalized_files = files
             .iter()
-            .map(canonicalize_parsed_file)
+            .map(ensure_parsed_file_canonical)
             .collect::<Result<Vec<_>>>()?;
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
         let default_repo_provenance = RepoProvenance::new(source_repo_id.to_owned())
             .with_repo_fingerprint(format!("repo_fp_{source_repo_id}"));
         let prov_ctx = ProvenanceContext::new(&default_repo_provenance);
 
-        self.conn
-            .execute_batch(
-                "PRAGMA synchronous = NORMAL;
-                 PRAGMA temp_store = MEMORY;
-                 PRAGMA cache_size = -64000;",
-            )
-            .map_err(db_err)?;
-
         self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
 
         let mut total_nodes = 0usize;
         let mut total_edges = 0usize;
         for f in &normalized_files {
+            let f = f.as_ref();
             match do_replace_file_graph(
                 &self.conn,
                 source_repo_id,
@@ -520,7 +636,6 @@ impl Store {
             }
         }
         self.conn.execute_batch("COMMIT").map_err(db_err)?;
-        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         Ok((total_nodes, total_edges))
     }
 }
@@ -645,5 +760,93 @@ mod tests {
             .unwrap();
         assert_eq!(found.len(), 1);
         assert!(found.contains_key("src/a.rs::fn::foo"));
+    }
+
+    #[test]
+    fn apply_edge_mutations_updates_deletes_and_inserts_in_one_txn() {
+        let mut store = Store::open(":memory:").unwrap();
+        let pf = ParsedFile {
+            path: "src/a.rs".to_owned(),
+            language: Some("rust".to_owned()),
+            hash: "h".to_owned(),
+            size: Some(20),
+            nodes: vec![],
+            edges: vec![
+                Edge {
+                    id: 0,
+                    kind: atlas_core::EdgeKind::Calls,
+                    source_qn: "src/a.rs::fn::f".to_owned(),
+                    target_qn: "helper".to_owned(),
+                    file_path: "src/a.rs".to_owned(),
+                    line: Some(3),
+                    confidence: 0.3,
+                    confidence_tier: Some("text".to_owned()),
+                    extra_json: json!({"callee_name": "helper"}),
+                    repo_provenance: None,
+                },
+                Edge {
+                    id: 0,
+                    kind: atlas_core::EdgeKind::Calls,
+                    source_qn: "src/a.rs::fn::f".to_owned(),
+                    target_qn: "src/a.rs::fn::f".to_owned(),
+                    file_path: "src/a.rs".to_owned(),
+                    line: Some(4),
+                    confidence: 0.8,
+                    confidence_tier: Some("same_file".to_owned()),
+                    extra_json: json!({}),
+                    repo_provenance: None,
+                },
+            ],
+        };
+        store
+            .replace_files_transactional_for_repo("repo_1", &[pf])
+            .unwrap();
+        let before = store.edges_by_file_for_repo("repo_1", "src/a.rs").unwrap();
+        assert_eq!(before.len(), 2);
+        let update_target = before.iter().find(|e| e.target_qn == "helper").unwrap();
+        let delete_target = before
+            .iter()
+            .find(|e| e.target_qn == "src/a.rs::fn::f")
+            .unwrap();
+
+        let batch = EdgeMutationBatch {
+            updates: vec![super::super::call_lookup::EdgeUpdate {
+                id: update_target.id,
+                target_qn: "src/b.rs::fn::helper".to_owned(),
+                confidence: 0.65,
+                confidence_tier: Some("same_package".to_owned()),
+                extra_json: json!({"callee_name": "helper", "reachability": "verified"}),
+                repo_provenance: None,
+            }],
+            delete_ids: vec![delete_target.id],
+            inserts: vec![Edge {
+                id: 0,
+                kind: atlas_core::EdgeKind::Calls,
+                source_qn: "src/a.rs::fn::f".to_owned(),
+                target_qn: "src/c.rs::fn::chain".to_owned(),
+                file_path: "src/a.rs".to_owned(),
+                line: Some(5),
+                confidence: 0.9,
+                confidence_tier: Some("go_method".to_owned()),
+                extra_json: json!({}),
+                repo_provenance: None,
+            }],
+        };
+        store
+            .apply_edge_mutations_transactional_for_repo("repo_1", &batch)
+            .unwrap();
+
+        let after = store.edges_by_file_for_repo("repo_1", "src/a.rs").unwrap();
+        assert_eq!(after.len(), 2);
+        let updated = after
+            .iter()
+            .find(|e| e.id == update_target.id)
+            .expect("updated edge must keep its id");
+        assert_eq!(updated.target_qn, "src/b.rs::fn::helper");
+        assert_eq!(updated.confidence_tier.as_deref(), Some("same_package"));
+        assert_eq!(updated.extra_json["reachability"], "verified");
+        assert!(after.iter().any(|e| e.target_qn == "src/c.rs::fn::chain"
+            && e.confidence_tier.as_deref() == Some("go_method")));
+        assert!(!after.iter().any(|e| e.target_qn == "src/a.rs::fn::f"));
     }
 }

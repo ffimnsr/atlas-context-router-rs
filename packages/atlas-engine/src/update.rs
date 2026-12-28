@@ -12,10 +12,10 @@ use atlas_core::{
 };
 use atlas_parser::{ExternalParserConfig, ParserRegistry, TreeCache};
 use atlas_repo::{
-    CanonicalRepoPath, DiffTarget, changed_files, discover_package_owners, hash_file, head_ref,
-    stable_repo_id,
+    CanonicalRepoPath, DiffTarget, changed_files, discover_package_owners, hash_bytes, hash_file,
+    head_ref, stable_repo_id,
 };
-use atlas_store_sqlite::Store;
+use atlas_store_sqlite::{FileWriteEntry, Store};
 use camino::Utf8Path;
 use rayon::prelude::*;
 
@@ -324,11 +324,12 @@ pub fn update_graph(
                 to_parse_paths.push(cf.path.clone());
             }
             _ => {
-                if !matches!(opts.target, UpdateTarget::Files(_)) {
+                if !matches!(opts.target, UpdateTarget::Files(_))
+                    && let Ok(Some(stored_hash)) =
+                        store.file_hash_for_repo(&source_repo_id, &cf.path)
+                {
                     let new_abs = repo_root.join(&cf.path);
                     if let Ok(new_hash) = hash_file(&new_abs)
-                        && let Ok(Some(stored_hash)) =
-                            store.file_hash_for_repo(&source_repo_id, &cf.path)
                         && new_hash == stored_hash
                     {
                         continue;
@@ -508,19 +509,16 @@ pub fn update_graph(
             })
             .collect();
 
-        // SQLite work stays outside this Rayon closure. Workers only hash,
-        // read, and parse; store mutation resumes after collection.
+        // SQLite work stays outside this Rayon closure. Workers read each file
+        // once, hash in memory, and parse; store mutation resumes after collection.
         let results: Vec<ParseResultRow> = work
             .par_iter_mut()
             .map(|(rel_str, abs_path, old_tree)| {
-                let hash = match hash_file(abs_path) {
-                    Ok(h) => h,
-                    Err(e) => return (rel_str.clone(), Err(format!("hash error: {e}"))),
-                };
                 let source = match fs::read(abs_path.as_std_path()) {
                     Ok(b) => b,
                     Err(e) => return (rel_str.clone(), Err(format!("read error: {e}"))),
                 };
+                let hash = hash_bytes(&source);
                 match registry.parse_checked(rel_str, &hash, &source, old_tree.as_ref()) {
                     Ok(Some((mut pf, tree))) => {
                         annotate_parsed_file_owner(&mut pf, owners.owner_for_path(rel_str));
@@ -662,14 +660,11 @@ pub fn update_graph(
         let results: Vec<ParseResultRow> = work
             .par_iter_mut()
             .map(|(rel_str, abs_path, old_tree)| {
-                let hash = match hash_file(abs_path) {
-                    Ok(h) => h,
-                    Err(e) => return (rel_str.clone(), Err(format!("hash error: {e}"))),
-                };
                 let source = match fs::read(abs_path.as_std_path()) {
                     Ok(b) => b,
                     Err(e) => return (rel_str.clone(), Err(format!("read error: {e}"))),
                 };
+                let hash = hash_bytes(&source);
                 match registry.parse_checked(rel_str, &hash, &source, old_tree.as_ref()) {
                     Ok(Some((mut pf, tree))) => {
                         annotate_parsed_file_owner(&mut pf, owners.owner_for_path(rel_str));
@@ -747,35 +742,33 @@ pub fn update_graph(
             continue;
         }
 
-        // Sequential persistence through the store's single owned connection.
-        let chunk_owned: Vec<ParsedFile> = chunk.iter().map(|pf| (*pf).clone()).collect();
-        let (n, e) = store
-            .replace_files_transactional_for_repo(&source_repo_id, &chunk_owned)
+        // Single-transaction batch persistence without cloning `ParsedFile`s:
+        // file rows, owner metadata, parser keys, nodes/FTS, edges, and chunks
+        // commit together in one transaction.
+        let parser_keys: Vec<Option<String>> = chunk
+            .iter()
+            .map(|pf| {
+                registry
+                    .language_for(&pf.path)
+                    .and_then(|language| atlas_parser::language_cache_key(&language))
+            })
+            .collect();
+        let entries: Vec<FileWriteEntry<'_>> = chunk
+            .iter()
+            .zip(parser_keys.iter())
+            .map(|(pf, parser_key)| FileWriteEntry {
+                parsed_file: pf,
+                owner: owners.owner_for_path(&pf.path),
+                parser_key: parser_key.as_deref(),
+            })
+            .collect();
+        let written = store
+            .write_parsed_batch_for_repo(&source_repo_id, &entries, false)
             .context("cannot store parsed files")?;
-        for pf in &chunk_owned {
-            store
-                .upsert_file_owner_for_repo(
-                    &source_repo_id,
-                    &pf.path,
-                    owners.owner_for_path(&pf.path),
-                )
-                .with_context(|| format!("cannot store owner metadata for {}", pf.path))?;
-            if let Some(parser_key) = registry
-                .language_for(&pf.path)
-                .and_then(|language| atlas_parser::language_cache_key(&language))
-            {
-                store
-                    .set_file_parser_key_for_repo(&source_repo_id, &pf.path, &parser_key)
-                    .with_context(|| format!("cannot store parser key for {}", pf.path))?;
-            }
-        }
-        total_nodes += n;
-        total_edges += e;
-
-        // Refresh chunk text in one transaction for this parsed batch.
-        if let Err(err) = store.replace_chunks_for_parsed_files(&source_repo_id, &chunk_owned) {
+        total_nodes += written.nodes_written;
+        total_edges += written.edges_written;
+        if written.chunk_upsert_failed {
             chunk_upsert_failures += 1;
-            tracing::warn!("chunk batch upsert failed: {err:#}");
         }
     }
     drop(_write_span);
@@ -969,6 +962,12 @@ pub fn update_graph(
         && let Err(error) = store.set_last_indexed_ref(repo_root.as_str(), &source_repo_id, &head)
     {
         tracing::warn!("cannot record indexed ref: {error:#}");
+    }
+
+    if !opts.dry_run
+        && let Err(error) = store.finish_bulk_build()
+    {
+        tracing::warn!("cannot finish bulk WAL checkpoint after update: {error:#}");
     }
 
     if let Some(cb) = &opts.progress {

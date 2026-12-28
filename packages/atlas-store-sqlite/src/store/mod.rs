@@ -3,6 +3,8 @@ use rusqlite::Connection;
 mod ask;
 mod backup;
 mod build_state;
+mod bulk_write;
+mod call_lookup;
 mod community_cache;
 mod context;
 mod directory_trie;
@@ -28,6 +30,10 @@ pub use self::backup::{
     prune_backups, worldtree_backup_path,
 };
 pub use self::build_state::{BuildFinishStats, GraphBuildState, GraphBuildStatus};
+pub use self::bulk_write::{
+    BatchWriteSummary, FileWriteEntry, PreparedFileWrite, prepare_file_write,
+};
+pub use self::call_lookup::{CallLookupNode, EdgeMutationBatch, EdgeUpdate, RawCallEdge};
 pub use self::context::{ConfidenceTierEdge, SemanticReferenceEdge};
 pub use self::directory_trie::{DirectoryTrie, TrieNode};
 pub use self::evidence::{FoldSummary, MAX_ALSO_SEEN};

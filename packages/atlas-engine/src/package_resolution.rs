@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use atlas_core::{Node, NodeKind};
-use atlas_store_sqlite::Store;
+use atlas_store_sqlite::{CallLookupNode, Store};
 use camino::Utf8Path;
 
 /// Call-site metadata captured by the parser in `Edge.extra_json`.
@@ -126,95 +126,162 @@ pub(crate) fn collect_import_bindings(nodes: &[Node]) -> Vec<ImportBinding> {
     bindings
 }
 
-pub(crate) fn node_repo_id(node: &Node) -> Option<&str> {
-    node.extra_json
-        .as_object()
-        .and_then(|extra| extra.get("repo_id"))
-        .and_then(|value| value.as_str())
+/// Preloaded, read-only callable/type index shared across Rayon workers during
+/// `reconcile_call_targets`.
+///
+/// Uses nested `language -> name -> Vec<CallLookupNode>` maps so lookups borrow
+/// slices without allocating key tuples or cloning `Node`/`extra_json` values.
+#[derive(Debug, Default)]
+pub(crate) struct CallTargetIndex {
+    callables: HashMap<String, HashMap<String, Vec<CallLookupNode>>>,
+    types: HashMap<String, HashMap<String, Vec<CallLookupNode>>>,
+    by_qname: HashMap<String, CallLookupNode>,
 }
 
-pub(crate) fn callable_candidates(
-    store: &Store,
-    language: &str,
-    callee_name: &str,
-    candidate_cache: &mut HashMap<(String, String), Vec<Node>>,
-    allowed_repo_ids: &HashSet<String>,
-) -> Result<Vec<Node>> {
-    let key = (language.to_owned(), callee_name.to_owned());
-    if let Some(nodes) = candidate_cache.get(&key) {
-        return Ok(nodes.clone());
-    }
-    let mut nodes = store.callable_nodes_by_name(language, callee_name)?;
-    // Python/JS/TS construct with a plain call; the answer key points at the
-    // class node, so type declarations join the candidate set. Uniqueness
-    // checks later still refuse ambiguity.
-    if matches!(language, "python" | "javascript" | "typescript") {
-        nodes.extend(store.type_nodes_by_name(language, callee_name)?);
-    }
-    candidate_cache.insert(key, nodes.clone());
-    Ok(nodes
-        .into_iter()
-        .filter(|node| {
-            node_repo_id(node)
-                .map(|repo_id| allowed_repo_ids.contains(repo_id))
-                .unwrap_or(true)
+impl CallTargetIndex {
+    pub(crate) fn load(
+        store: &Store,
+        allowed_repo_ids: &HashSet<String>,
+        include_typed_values: bool,
+    ) -> Result<Self> {
+        let rows = store.call_lookup_nodes_for_repos(allowed_repo_ids, include_typed_values)?;
+        let mut callables: HashMap<String, HashMap<String, Vec<CallLookupNode>>> = HashMap::new();
+        let mut types: HashMap<String, HashMap<String, Vec<CallLookupNode>>> = HashMap::new();
+        let mut by_qname: HashMap<String, CallLookupNode> = HashMap::new();
+
+        for node in rows {
+            match by_qname.get(&node.qualified_name) {
+                Some(existing)
+                    if (existing.line_start, existing.qualified_name.as_str())
+                        <= (node.line_start, node.qualified_name.as_str()) => {}
+                _ => {
+                    by_qname.insert(node.qualified_name.clone(), node.clone());
+                }
+            }
+            match node.kind {
+                NodeKind::Function | NodeKind::Method | NodeKind::Test => {
+                    callables
+                        .entry(node.language.clone())
+                        .or_default()
+                        .entry(node.name.clone())
+                        .or_default()
+                        .push(node);
+                }
+                NodeKind::Class
+                | NodeKind::Struct
+                | NodeKind::Interface
+                | NodeKind::Trait
+                | NodeKind::Enum => {
+                    types
+                        .entry(node.language.clone())
+                        .or_default()
+                        .entry(node.name.clone())
+                        .or_default()
+                        .push(node);
+                }
+                _ => {}
+            }
+        }
+
+        Ok(Self {
+            callables,
+            types,
+            by_qname,
         })
-        .collect())
+    }
+
+    pub(crate) fn by_qname(&self, qname: &str) -> Option<&CallLookupNode> {
+        self.by_qname.get(qname)
+    }
+
+    pub(crate) fn has_candidate(&self, language: &str, callee_name: &str) -> bool {
+        let (funcs, types) = self.candidate_slices(language, callee_name);
+        !funcs.is_empty() || !types.is_empty()
+    }
+
+    /// Borrow all callable candidates (plus type constructors for Python/JS/TS)
+    /// matching `(language, callee_name)` with zero heap allocation.
+    pub(crate) fn candidate_slices<'a>(
+        &'a self,
+        language: &str,
+        callee_name: &str,
+    ) -> (&'a [CallLookupNode], &'a [CallLookupNode]) {
+        let funcs = self
+            .callables
+            .get(language)
+            .and_then(|by_name| by_name.get(callee_name))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let types = if matches!(language, "python" | "javascript" | "typescript") {
+            self.types
+                .get(language)
+                .and_then(|by_name| by_name.get(callee_name))
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+        } else {
+            &[]
+        };
+        (funcs, types)
+    }
 }
 
 /// Inputs for weak same-package resolution.
 pub(crate) struct SamePackageContext<'a> {
-    pub(crate) store: &'a Store,
+    pub(crate) index: &'a CallTargetIndex,
+    pub(crate) owner_map: &'a HashMap<String, Option<String>>,
     pub(crate) language: &'a str,
     pub(crate) path: &'a str,
-    pub(crate) source_repo_id: &'a str,
-    pub(crate) allowed_repo_ids: &'a HashSet<String>,
 }
 
-/// Resolve a call from a weak same-package fallback.
-pub(crate) fn resolve_same_package_target(
-    ctx: &SamePackageContext<'_>,
+/// Resolve a call from a weak same-package fallback without cloning `Node`s.
+pub(crate) fn resolve_same_package_target<'a>(
+    ctx: &SamePackageContext<'a>,
     meta: &CallMeta,
-    candidate_cache: &mut HashMap<(String, String), Vec<Node>>,
-    owner_cache: &mut HashMap<String, Option<String>>,
-) -> Option<(Node, &'static str, f32)> {
-    let mut candidates = callable_candidates(
-        ctx.store,
-        ctx.language,
-        &meta.callee_name,
-        candidate_cache,
-        ctx.allowed_repo_ids,
-    )
-    .ok()?;
-    // Interface method specs are declarations, not implementations. A weak
-    // name-only guess must prefer the concrete method; interface-typed calls
-    // are resolved by the typed pass instead.
-    candidates.retain(|node| !is_interface_method(node));
-    // A bare Python call cannot reach a method of an unrelated class; only
-    // module functions and type constructors are plausible targets.
-    if ctx.language == "python" && meta.receiver_text.is_none() {
-        candidates.retain(|node| node.kind != NodeKind::Method);
-    }
+) -> Option<(&'a CallLookupNode, &'static str, f32)> {
     // An unknown Python receiver (`self._r`, `jar`) gives no evidence that a
     // repo-unique method with the same name is the target; never guess.
     if ctx.language == "python" && meta.receiver_text.is_some() && meta.receiver_type.is_none() {
         return None;
     }
+
+    let (funcs, types) = ctx.index.candidate_slices(ctx.language, &meta.callee_name);
+    if funcs.is_empty() && types.is_empty() {
+        return None;
+    }
+
+    let mut candidates: Vec<&'a CallLookupNode> = Vec::with_capacity(funcs.len() + types.len());
+    for node in funcs.iter().chain(types.iter()) {
+        // Interface method specs are declarations, not implementations. A weak
+        // name-only guess must prefer the concrete method; interface-typed calls
+        // are resolved by the typed pass instead.
+        if node.is_interface_method {
+            continue;
+        }
+        // A bare Python call cannot reach a method of an unrelated class; only
+        // module functions and type constructors are plausible targets.
+        if ctx.language == "python" && meta.receiver_text.is_none() && node.kind == NodeKind::Method
+        {
+            continue;
+        }
+        candidates.push(node);
+    }
+
     if let Some(receiver_hint) = meta
         .receiver_type
         .as_deref()
         .or_else(|| meta.receiver_text.as_deref().and_then(receiver_type_hint))
     {
-        let receiver_matches: Vec<Node> = candidates
+        let receiver_matches: Vec<&'a CallLookupNode> = candidates
             .iter()
+            .copied()
             .filter(|node| matches_receiver_hint(node, receiver_hint))
-            .cloned()
             .collect();
         if !receiver_matches.is_empty() {
             candidates = receiver_matches;
         }
     }
-    let current_owner = cached_owner_id(ctx.store, ctx.source_repo_id, ctx.path, owner_cache);
+
+    let current_owner = ctx.owner_map.get(ctx.path).and_then(|o| o.as_deref());
     let current_dir = Utf8Path::new(ctx.path)
         .parent()
         .unwrap_or_else(|| Utf8Path::new(""));
@@ -224,73 +291,63 @@ pub(crate) fn resolve_same_package_target(
             // Go packages are directories. A repo-unique name in another
             // directory is a different package, so only same-directory
             // candidates are evidence.
-            let same_dir_matches: Vec<Node> = candidates
-                .into_iter()
-                .filter(|node| node.file_path != ctx.path)
-                .filter(|node| same_dir(current_dir, &node.file_path))
-                .collect();
-            return unique_node(same_dir_matches).map(|node| (node, "same_package", 0.65));
+            return unique_ref(
+                candidates
+                    .into_iter()
+                    .filter(|node| node.file_path != ctx.path)
+                    .filter(|node| same_dir(current_dir, &node.file_path)),
+            )
+            .map(|node| (node, "same_package", 0.65));
         }
-        let same_owner_matches: Vec<Node> = candidates
-            .iter()
-            .filter(|node| node.file_path != ctx.path)
-            .filter(|node| {
-                cached_owner_id(ctx.store, ctx.source_repo_id, &node.file_path, owner_cache)
-                    .as_deref()
-                    == Some(current_owner.as_str())
-            })
-            .cloned()
-            .collect();
-        if let Some(node) = unique_node(same_owner_matches) {
+
+        if let Some(node) = unique_ref(
+            candidates
+                .iter()
+                .copied()
+                .filter(|node| node.file_path != ctx.path)
+                .filter(|node| {
+                    ctx.owner_map
+                        .get(&node.file_path)
+                        .and_then(|o| o.as_deref())
+                        == Some(current_owner)
+                }),
+        ) {
             return Some((node, "same_package", 0.65));
         }
 
         // A registered dependency repo's unique target is the only remaining
         // owner-scoped evidence before directory proximity.
-        let cross_owner: Vec<Node> = candidates
-            .iter()
-            .filter(|node| {
-                cached_owner_id(ctx.store, ctx.source_repo_id, &node.file_path, owner_cache)
-                    .as_deref()
-                    .is_some_and(|owner| owner != current_owner)
-            })
-            .cloned()
-            .collect();
-        if let Some(node) = unique_node(cross_owner) {
+        if let Some(node) = unique_ref(
+            candidates
+                .iter()
+                .copied()
+                .filter(|node| node.file_path != ctx.path)
+                .filter(|node| {
+                    ctx.owner_map
+                        .get(&node.file_path)
+                        .and_then(|o| o.as_deref())
+                        .is_some_and(|owner| owner != current_owner)
+                }),
+        ) {
             return Some((node, "same_package", 0.65));
         }
 
-        let same_dir_matches: Vec<Node> = candidates
+        return unique_ref(
+            candidates
+                .into_iter()
+                .filter(|node| node.file_path != ctx.path)
+                .filter(|node| same_dir(current_dir, &node.file_path)),
+        )
+        .map(|node| (node, "same_package", 0.65));
+    }
+
+    unique_ref(
+        candidates
             .into_iter()
             .filter(|node| node.file_path != ctx.path)
-            .filter(|node| same_dir(current_dir, &node.file_path))
-            .collect();
-        return unique_node(same_dir_matches).map(|node| (node, "same_package", 0.65));
-    }
-
-    let matches: Vec<Node> = candidates
-        .into_iter()
-        .filter(|node| node.file_path != ctx.path)
-        .filter(|node| same_dir(current_dir, &node.file_path))
-        .collect();
-    unique_node(matches).map(|node| (node, "same_package", 0.65))
-}
-
-pub(crate) fn cached_owner_id(
-    store: &Store,
-    source_repo_id: &str,
-    path: &str,
-    owner_cache: &mut HashMap<String, Option<String>>,
-) -> Option<String> {
-    if let Some(owner_id) = owner_cache.get(path) {
-        return owner_id.clone();
-    }
-    let owner_id = store
-        .file_owner_id_for_repo(source_repo_id, path)
-        .ok()
-        .flatten();
-    owner_cache.insert(path.to_owned(), owner_id.clone());
-    owner_id
+            .filter(|node| same_dir(current_dir, &node.file_path)),
+    )
+    .map(|node| (node, "same_package", 0.65))
 }
 
 fn receiver_type_hint(receiver: &str) -> Option<&str> {
@@ -313,11 +370,11 @@ fn receiver_type_hint(receiver: &str) -> Option<&str> {
         .filter(|segment| !segment.is_empty())
 }
 
-fn matches_receiver_hint(node: &Node, receiver_hint: &str) -> bool {
+fn matches_receiver_hint(node: &CallLookupNode, receiver_hint: &str) -> bool {
     method_receiver_name(node).is_some_and(|candidate| candidate == receiver_hint)
 }
 
-fn method_receiver_name(node: &Node) -> Option<&str> {
+fn method_receiver_name(node: &CallLookupNode) -> Option<&str> {
     node.parent_name
         .as_deref()
         .and_then(|parent| parent.contains("::impl::").then_some(parent))
@@ -331,14 +388,6 @@ fn method_receiver_name(node: &Node) -> Option<&str> {
         })
 }
 
-fn is_interface_method(node: &Node) -> bool {
-    node.extra_json
-        .as_object()
-        .and_then(|extra| extra.get("interface_method"))
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
-}
-
 fn same_dir(current_dir: &Utf8Path, candidate_path: &str) -> bool {
     Utf8Path::new(candidate_path)
         .parent()
@@ -346,9 +395,12 @@ fn same_dir(current_dir: &Utf8Path, candidate_path: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn unique_node(mut nodes: Vec<Node>) -> Option<Node> {
-    if nodes.len() != 1 {
+pub(crate) fn unique_ref<'a>(
+    mut iter: impl Iterator<Item = &'a CallLookupNode>,
+) -> Option<&'a CallLookupNode> {
+    let first = iter.next()?;
+    if iter.next().is_some() {
         return None;
     }
-    nodes.pop()
+    Some(first)
 }

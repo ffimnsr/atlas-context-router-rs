@@ -3,6 +3,12 @@ use camino::Utf8Path;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
+/// Compute the SHA-256 hash of in-memory bytes and return it as a lowercase hex string.
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    format!("{digest:x}")
+}
+
 /// Compute the SHA-256 hash of a file's contents and return it as a lowercase hex string.
 pub fn hash_file(path: &Utf8Path) -> Result<String> {
     let mut f = std::fs::File::open(path.as_std_path())
@@ -54,5 +60,10 @@ mod tests {
         let h1 = hash_file(&p).unwrap();
         let h2 = hash_file(&p).unwrap();
         assert_eq!(h1, h2);
+        assert_eq!(h1, hash_bytes(b"hello world"));
+        assert_eq!(
+            hash_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 }

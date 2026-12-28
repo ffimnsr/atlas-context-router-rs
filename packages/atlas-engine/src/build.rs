@@ -8,10 +8,10 @@ use anyhow::{Context, Result};
 use atlas_core::{BudgetReport, BuildUpdateBudgetCounters, model::ParsedFile};
 use atlas_parser::{ExternalParserConfig, ParserRegistry};
 use atlas_repo::{
-    collect_supported_files_with_stats, discover_package_owners, find_repo_root, hash_file,
+    collect_supported_files_with_stats, discover_package_owners, find_repo_root, hash_bytes,
     head_ref, stable_repo_id,
 };
-use atlas_store_sqlite::Store;
+use atlas_store_sqlite::{PreparedFileWrite, Store, prepare_file_write};
 use camino::Utf8Path;
 use rayon::prelude::*;
 
@@ -129,14 +129,9 @@ pub fn build_graph(
         .context("cannot register repo root for build state and history")?;
 
     if !opts.dry_run {
-        for path in store
-            .file_paths_with_prefix_for_repo(&source_repo_id, "")
-            .context("cannot list existing graph files")?
-        {
-            store
-                .delete_file_graph_for_repo(&source_repo_id, &path)
-                .with_context(|| format!("cannot clear stale graph for '{path}'"))?;
-        }
+        store
+            .clear_repo_graph(&source_repo_id)
+            .context("cannot clear stale repository graph")?;
     }
 
     let mut registry = ParserRegistry::with_defaults();
@@ -178,7 +173,7 @@ pub fn build_graph(
     let mut skipped_unchanged = 0usize;
     let mut parse_errors = 0usize;
 
-    type Candidate = (String, camino::Utf8PathBuf, String);
+    type Candidate = (String, camino::Utf8PathBuf, Option<String>);
     let mut candidates: Vec<Candidate> = Vec::new();
 
     for rel_path in &all_files {
@@ -212,29 +207,23 @@ pub fn build_graph(
             }
         }
 
-        let hash = match hash_file(&abs_path) {
-            Ok(h) => h,
-            Err(e) => {
-                tracing::warn!("hashing '{}' failed: {e}", rel_str);
-                parse_errors += 1;
-                if opts.fail_fast {
-                    return Err(e.context(format!("hashing '{rel_str}' failed (--fail-fast)")));
-                }
-                continue;
+        // Only check unchanged reuse when stored rows still exist (e.g. dry-run
+        // against a populated DB). Hashing happens once in the parallel worker
+        // on the in-memory bytes instead of reading every file twice.
+        let expected_unchanged_hash = if stored_hashes.is_empty() {
+            None
+        } else {
+            let parser_key = registry
+                .language_for(&rel_str)
+                .and_then(|language| atlas_parser::language_cache_key(&language));
+            if stored_parser_keys.get(&rel_str) == parser_key.as_ref() {
+                stored_hashes.get(&rel_str).cloned()
+            } else {
+                None
             }
         };
-        let parser_key = registry
-            .language_for(&rel_str)
-            .and_then(|language| atlas_parser::language_cache_key(&language));
 
-        if stored_hashes.get(&rel_str).is_some_and(|h| h == &hash)
-            && stored_parser_keys.get(&rel_str) == parser_key.as_ref()
-        {
-            skipped_unchanged += 1;
-            continue;
-        }
-
-        candidates.push((rel_str, abs_path, hash));
+        candidates.push((rel_str, abs_path, expected_unchanged_hash));
     }
 
     drop(_scan_span);
@@ -259,28 +248,46 @@ pub fn build_graph(
     let mut attempted_files = 0usize;
     let mut budget_blocked = false;
 
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<(String, Result<ParsedFile, String>)>>(2);
+    enum WorkerOutcome {
+        Prepared(PreparedFileWrite),
+        DryRun(ParsedFile),
+        Unchanged,
+        Unsupported,
+        Error(String),
+    }
 
-    let candidates_chunks: Vec<Vec<(String, camino::Utf8PathBuf, String)>> = candidates
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<(String, WorkerOutcome)>>(2);
+
+    let candidates_chunks: Vec<Vec<Candidate>> = candidates
         .chunks(opts.batch_size)
         .map(|c| c.to_vec())
         .collect();
     let repo_root_str = repo_root.as_str().to_owned();
     let source_repo_id_buf = source_repo_id.clone();
     let namespace_qn = opts.namespace_qualified_names;
+    let dry_run = opts.dry_run;
     let owners_clone = owners.clone();
     let registry_worker = std::sync::Arc::clone(&registry);
 
     let parse_worker = std::thread::spawn(move || {
         for chunk in candidates_chunks {
-            let results: Vec<(String, Result<ParsedFile, String>)> = chunk
+            let results: Vec<(String, WorkerOutcome)> = chunk
                 .par_iter()
-                .map(|(rel_str, abs_path, hash)| {
+                .map(|(rel_str, abs_path, expected_hash)| {
                     let source = match fs::read(abs_path.as_std_path()) {
                         Ok(b) => b,
-                        Err(e) => return (rel_str.clone(), Err(format!("read error: {e}"))),
+                        Err(e) => {
+                            return (
+                                rel_str.clone(),
+                                WorkerOutcome::Error(format!("read error: {e}")),
+                            );
+                        }
                     };
-                    match registry_worker.parse_checked(rel_str, hash, &source, None) {
+                    let hash = hash_bytes(&source);
+                    if expected_hash.as_deref() == Some(hash.as_str()) {
+                        return (rel_str.clone(), WorkerOutcome::Unchanged);
+                    }
+                    match registry_worker.parse_checked(rel_str, &hash, &source, None) {
                         Ok(Some((mut pf, _tree))) => {
                             annotate_parsed_file_owner(
                                 &mut pf,
@@ -292,10 +299,22 @@ pub fn build_graph(
                                 &repo_root_str,
                                 namespace_qn,
                             );
-                            (rel_str.clone(), Ok(pf))
+                            if dry_run {
+                                (rel_str.clone(), WorkerOutcome::DryRun(pf))
+                            } else {
+                                match prepare_file_write(&source_repo_id_buf, pf) {
+                                    Ok(prepared) => {
+                                        (rel_str.clone(), WorkerOutcome::Prepared(prepared))
+                                    }
+                                    Err(err) => (
+                                        rel_str.clone(),
+                                        WorkerOutcome::Error(format!("prepare error: {err}")),
+                                    ),
+                                }
+                            }
                         }
-                        Ok(None) => (rel_str.clone(), Err("unsupported (skipped)".into())),
-                        Err(msg) => (rel_str.clone(), Err(msg)),
+                        Ok(None) => (rel_str.clone(), WorkerOutcome::Unsupported),
+                        Err(msg) => (rel_str.clone(), WorkerOutcome::Error(msg)),
                     }
                 })
                 .collect();
@@ -305,111 +324,141 @@ pub fn build_graph(
         }
     });
 
-    while let Ok(results) = rx.recv() {
-        if matches!(
-            budget.maybe_stop_for_time(started),
-            BuildBudgetDecision::Degraded
-        ) {
-            break;
-        }
+    // Keep the entire fresh-build parse-and-write stream in one SQLite
+    // transaction so WAL commits happen once instead of once per 64-file batch.
+    if !opts.dry_run {
+        store
+            .begin_transaction()
+            .context("cannot start bulk build transaction")?;
+    }
 
-        let mut parsed_files: Vec<ParsedFile> = Vec::with_capacity(results.len());
-        for (rel_str, outcome) in results {
-            attempted_files += 1;
-            match outcome {
-                Ok(pf) => {
-                    parsed_count += 1;
-                    resolved_paths.push(pf.path.clone());
-                    parsed_files.push(pf);
-                }
-                Err(msg) if msg == "unsupported (skipped)" => {
-                    skipped_unsupported += 1;
-                }
-                Err(msg) => {
-                    tracing::warn!("parsing '{}' failed: {msg}", rel_str);
-                    parse_errors += 1;
-                    if matches!(
-                        budget.note_parse_failure(attempted_files),
-                        BuildBudgetDecision::Blocked
-                    ) {
-                        budget_blocked = true;
+    let write_loop_res: Result<()> = (|| {
+        while let Ok(results) = rx.recv() {
+            if matches!(
+                budget.maybe_stop_for_time(started),
+                BuildBudgetDecision::Degraded
+            ) {
+                break;
+            }
+
+            let mut prepared_batch: Vec<PreparedFileWrite> = Vec::with_capacity(results.len());
+            let mut dry_batch_len = 0usize;
+            for (rel_str, outcome) in results {
+                match outcome {
+                    WorkerOutcome::Unchanged => {
+                        skipped_unchanged += 1;
                     }
-                    if opts.fail_fast {
-                        drop(rx);
-                        let _ = parse_worker.join();
-                        return Err(anyhow::anyhow!(
-                            "parsing '{rel_str}' failed: {msg} (--fail-fast)"
-                        ));
+                    WorkerOutcome::Prepared(prepared) => {
+                        attempted_files += 1;
+                        parsed_count += 1;
+                        resolved_paths.push(prepared.parsed_file.path.clone());
+                        prepared_batch.push(prepared);
+                    }
+                    WorkerOutcome::DryRun(pf) => {
+                        attempted_files += 1;
+                        parsed_count += 1;
+                        resolved_paths.push(pf.path.clone());
+                        total_nodes += pf.nodes.len();
+                        total_edges += pf.edges.len();
+                        dry_batch_len += 1;
+                    }
+                    WorkerOutcome::Unsupported => {
+                        attempted_files += 1;
+                        skipped_unsupported += 1;
+                    }
+                    WorkerOutcome::Error(msg) => {
+                        attempted_files += 1;
+                        tracing::warn!("parsing '{}' failed: {msg}", rel_str);
+                        parse_errors += 1;
+                        if matches!(
+                            budget.note_parse_failure(attempted_files),
+                            BuildBudgetDecision::Blocked
+                        ) {
+                            budget_blocked = true;
+                        }
+                        if opts.fail_fast {
+                            return Err(anyhow::anyhow!(
+                                "parsing '{rel_str}' failed: {msg} (--fail-fast)"
+                            ));
+                        }
                     }
                 }
+
+                if budget_blocked {
+                    break;
+                }
+            }
+
+            let batch_parsed_count = if opts.dry_run {
+                dry_batch_len
+            } else {
+                prepared_batch.len()
+            };
+
+            if !prepared_batch.is_empty() && !opts.dry_run {
+                let parser_keys: Vec<Option<String>> = prepared_batch
+                    .iter()
+                    .map(|p| {
+                        registry
+                            .language_for(&p.parsed_file.path)
+                            .and_then(|language| atlas_parser::language_cache_key(&language))
+                    })
+                    .collect();
+                let entries: Vec<(
+                    &PreparedFileWrite,
+                    Option<&atlas_core::PackageOwner>,
+                    Option<&str>,
+                )> = prepared_batch
+                    .iter()
+                    .zip(parser_keys.iter())
+                    .map(|(p, parser_key)| {
+                        (
+                            p,
+                            owners.owner_for_path(&p.parsed_file.path),
+                            parser_key.as_deref(),
+                        )
+                    })
+                    .collect();
+                let written = store
+                    .write_prepared_fresh_batch_in_txn(&source_repo_id, &entries)
+                    .context("cannot store parsed files")?;
+                total_nodes += written.nodes_written;
+                total_edges += written.edges_written;
+                if written.chunk_upsert_failed {
+                    chunk_upsert_failures += 1;
+                }
+            }
+
+            if let Some(cb) = &opts.progress {
+                cb(BuildProgressEvent::BatchCompleted {
+                    parsed_batch: batch_parsed_count,
+                    total_parsed: parsed_count,
+                    total_files: candidates.len(),
+                });
             }
 
             if budget_blocked {
                 break;
             }
         }
+        Ok(())
+    })();
 
-        if !parsed_files.is_empty() && !opts.dry_run {
-            // Single-connection persistence phase: DB writes happen while
-            // the parse worker parses the next batch.
-            let (n, e) = store
-                .replace_files_transactional_for_repo(&source_repo_id, &parsed_files)
-                .context("cannot store parsed files")?;
-            store.begin_transaction()?;
-            let metadata_res = (|| -> Result<()> {
-                for pf in &parsed_files {
-                    store
-                        .upsert_file_owner_for_repo(
-                            &source_repo_id,
-                            &pf.path,
-                            owners.owner_for_path(&pf.path),
-                        )
-                        .with_context(|| format!("cannot store owner metadata for {}", pf.path))?;
-                    if let Some(parser_key) = registry
-                        .language_for(&pf.path)
-                        .and_then(|language| atlas_parser::language_cache_key(&language))
-                    {
-                        store
-                            .set_file_parser_key_for_repo(&source_repo_id, &pf.path, &parser_key)
-                            .with_context(|| format!("cannot store parser key for {}", pf.path))?;
-                    }
-                }
-                Ok(())
-            })();
-            if let Err(err) = metadata_res {
-                let _ = store.rollback_transaction();
-                return Err(err);
-            }
-            store.commit_transaction()?;
-            total_nodes += n;
-            total_edges += e;
-
-            // Index chunk text for retrieval (embeddings generated separately).
-            if let Err(err) = store.replace_chunks_for_parsed_files(&source_repo_id, &parsed_files)
-            {
-                chunk_upsert_failures += 1;
-                tracing::warn!("chunk batch upsert failed: {err:#}");
-            }
-        }
-
-        if opts.dry_run {
-            total_nodes += parsed_files.iter().map(|pf| pf.nodes.len()).sum::<usize>();
-            total_edges += parsed_files.iter().map(|pf| pf.edges.len()).sum::<usize>();
-        }
-
-        if let Some(cb) = &opts.progress {
-            cb(BuildProgressEvent::BatchCompleted {
-                parsed_batch: parsed_files.len(),
-                total_parsed: parsed_count,
-                total_files: candidates.len(),
-            });
-        }
-
-        if budget_blocked {
-            break;
-        }
-    }
+    drop(rx);
     let _ = parse_worker.join();
+
+    if let Err(err) = write_loop_res {
+        if !opts.dry_run {
+            let _ = store.rollback_transaction();
+        }
+        return Err(err);
+    }
+
+    if !opts.dry_run {
+        store
+            .commit_bulk_write_transaction()
+            .context("cannot commit bulk build transaction")?;
+    }
 
     drop(_parse_span);
 
@@ -602,6 +651,9 @@ pub fn build_graph(
         store
             .set_parser_fingerprint(&source_repo_id, &fingerprint)
             .context("cannot record parser fingerprint")?;
+        if let Err(error) = store.finish_bulk_build() {
+            tracing::warn!("cannot finish bulk WAL checkpoint after build: {error:#}");
+        }
     }
 
     if let Some(cb) = &opts.progress {

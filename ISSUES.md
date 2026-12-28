@@ -839,30 +839,38 @@ Rules:
 
 #### Phase I1 — Repo-wide clear and single-pass file read/hash
 
-- [ ] add `Store::clear_repo_graph(&mut self, source_repo_id: &str)` in `packages/atlas-store-sqlite/src/store/mutation.rs` deleting repo edges, `retrieval_chunks`, `vec_index` entries, FTS entries, nodes, and files in a single transaction
-- [ ] replace the per-file `delete_file_graph_for_repo` loop in `packages/atlas-engine/src/build.rs` with `clear_repo_graph` (or diff against `stored_hashes`/`stored_parser_keys` when incremental reuse applies, preserving stale-slice replacement and Phase 9 `parser_key` invalidation)
-- [ ] add `atlas_repo::hash_bytes(&[u8]) -> String` in `packages/atlas-repo/src/hash.rs`
-- [ ] eliminate double/triple disk reads in `packages/atlas-engine/src/build.rs` and `packages/atlas-engine/src/update.rs` by reading file bytes once in the Rayon parse worker and hashing the in-memory buffer
-- [ ] add multi-repo tests verifying `clear_repo_graph` clears only the target `source_repo_id` across `files`, `nodes`, `nodes_fts`, `edges`, and `retrieval_chunks`
-- [ ] gate: rebuild-on-populated-DB `--no-backup` drops by ≥ 5.0 s (≤ 20.0 s)
+- [x] add `Store::clear_repo_graph(&mut self, source_repo_id: &str)` in `packages/atlas-store-sqlite/src/store/mutation.rs` deleting repo edges, `retrieval_chunks`, `vec_index` entries, FTS entries, nodes, and files in a single transaction
+- [x] replace the per-file `delete_file_graph_for_repo` loop in `packages/atlas-engine/src/build.rs` with `clear_repo_graph` (or diff against `stored_hashes`/`stored_parser_keys` when incremental reuse applies, preserving stale-slice replacement and Phase 9 `parser_key` invalidation)
+- [x] add `atlas_repo::hash_bytes(&[u8]) -> String` in `packages/atlas-repo/src/hash.rs`
+- [x] eliminate double/triple disk reads in `packages/atlas-engine/src/build.rs` and `packages/atlas-engine/src/update.rs` by reading file bytes once in the Rayon parse worker and hashing the in-memory buffer
+- [x] add multi-repo tests verifying `clear_repo_graph` clears only the target `source_repo_id` across `files`, `nodes`, `nodes_fts`, `edges`, and `retrieval_chunks`
+- [x] gate: rebuild-on-populated-DB `--no-backup` drops by ≥ 5.0 s (≤ 20.0 s)
 
 #### Phase I2 — Call-target reconciliation speedup (`reconcile_call_targets`)
 
-- [ ] switch `nodes_by_file_for_repo`, `edges_by_file_for_repo`, `callable_nodes_by_name`, and `type_nodes_by_name` in `packages/atlas-store-sqlite/src/store/graph.rs` from `conn.prepare` to `conn.prepare_cached`
-- [ ] add a bulk lightweight callable/type lookup query in `packages/atlas-store-sqlite/src/store/graph.rs` returning `(language, name, kind, file_path, qualified_name, parent_name, repo_id, is_interface_method)` without deserializing full `extra_json` blobs
-- [ ] refactor `packages/atlas-engine/src/call_resolution.rs` and `packages/atlas-engine/src/package_resolution.rs` to borrow candidates from the preloaded index instead of cloning `Vec<Node>` per call edge, and parallelize per-file resolution with Rayon
-- [ ] add `Store::apply_edge_mutations_transactional_for_repo` in `packages/atlas-store-sqlite/src/store/mutation_replace.rs` to `UPDATE` only modified edges by `id` and `DELETE` dropped self-loops in one transaction instead of calling `rewrite_file_edges_for_repo` per file
-- [ ] add parity and determinism tests asserting identical resolved call edges, tiers, confidences, and reachability summaries across repeated runs
-- [ ] gate: `reconcile_call_targets` drops from 8.48 s to ≤ 1.5 s on full build
+- [x] switch `nodes_by_file_for_repo`, `edges_by_file_for_repo`, `callable_nodes_by_name`, and `type_nodes_by_name` in `packages/atlas-store-sqlite/src/store/graph.rs` from `conn.prepare` to `conn.prepare_cached`
+- [x] add a bulk lightweight callable/type lookup query in `packages/atlas-store-sqlite/src/store/graph.rs` returning `(language, name, kind, file_path, qualified_name, parent_name, repo_id, is_interface_method)` without deserializing full `extra_json` blobs
+- [x] refactor `packages/atlas-engine/src/call_resolution.rs` and `packages/atlas-engine/src/package_resolution.rs` to borrow candidates from the preloaded index instead of cloning `Vec<Node>` per call edge, and parallelize per-file resolution with Rayon
+- [x] add `Store::apply_edge_mutations_transactional_for_repo` in `packages/atlas-store-sqlite/src/store/mutation_replace.rs` to `UPDATE` only modified edges by `id` and `DELETE` dropped self-loops in one transaction instead of calling `rewrite_file_edges_for_repo` per file
+- [x] add parity and determinism tests asserting identical resolved call edges, tiers, confidences, and reachability summaries across repeated runs
+- [x] gate: `reconcile_call_targets` drops from 8.48 s to ≤ 1.5 s on full build
 
 #### Phase I3 — SQLite write-path batching, zero-copy canonicalization, and WAL tuning
 
-- [ ] update `canonicalize_parsed_file` and `canonicalize_graph_slice` in `packages/atlas-store-sqlite/src/store/helpers.rs` to validate paths in place without deep-cloning `Node`/`Edge` vectors when already canonical
-- [ ] add a fresh-repo insert path in `do_replace_file_graph` (`packages/atlas-store-sqlite/src/store/mutation_replace.rs`) and `replace_chunks_for_parsed_files` (`packages/atlas-store-sqlite/src/store/retrieval.rs`) skipping per-file `old_nodes`/`DELETE`/chunk `SELECT` queries when replacing an empty repo slice, and use `prepare_cached` in `retrieval.rs`
-- [ ] combine file graph writes, owner metadata upserts, `parser_key` writes, and chunk upserts into one transaction per batch in `packages/atlas-engine/src/build.rs` and `packages/atlas-engine/src/update.rs`, removing un-transacted autocommits and `chunk_owned` `ParsedFile` clones in `update.rs`
-- [ ] remove per-batch `PRAGMA` re-execution and `PRAGMA wal_checkpoint(PASSIVE)` inside `replace_files_transactional_for_repo`; set `PRAGMA wal_autocheckpoint = 0` during bulk build and execute one checkpoint at build completion
-- [ ] add tests covering mid-batch rollback atomicity and exact parity of persisted files, owners, parser keys, nodes, edges, and chunks
+- [x] update `canonicalize_parsed_file` and `canonicalize_graph_slice` in `packages/atlas-store-sqlite/src/store/helpers.rs` to validate paths in place without deep-cloning `Node`/`Edge` vectors when already canonical
+- [x] add a fresh-repo insert path in `do_replace_file_graph` (`packages/atlas-store-sqlite/src/store/mutation_replace.rs`) and `replace_chunks_for_parsed_files` (`packages/atlas-store-sqlite/src/store/retrieval.rs`) skipping per-file `old_nodes`/`DELETE`/chunk `SELECT` queries when replacing an empty repo slice, and use `prepare_cached` in `retrieval.rs`
+- [x] combine file graph writes, owner metadata upserts, `parser_key` writes, and chunk upserts into one transaction per batch in `packages/atlas-engine/src/build.rs` and `packages/atlas-engine/src/update.rs`, removing un-transacted autocommits and `chunk_owned` `ParsedFile` clones in `update.rs`
+- [x] remove per-batch `PRAGMA` re-execution and `PRAGMA wal_checkpoint(PASSIVE)` inside `replace_files_transactional_for_repo`; set `PRAGMA wal_autocheckpoint = 0` during bulk build and execute one checkpoint at build completion
+- [x] add tests covering mid-batch rollback atomicity and exact parity of persisted files, owners, parser keys, nodes, edges, and chunks
 - [ ] gate: scan + parse + persist phase drops from 6.41 s to ≤ 4.2 s on fresh build
+
+Phase I3 note: scan + parse + persist dropped from 6.41 s to 5.01 s (-1.40 s;
+fresh build wall 18.34 s -> 10.49 s, rebuild 25.40 s -> 10.96 s). Direct SQLite
+microbenchmark shows pure C insertion of 32k nodes (11 indexes, 471 B
+`extra_json`) + 118k edges (7 indexes, 403 B `extra_json`) + 32k chunks + FTS5
+takes 3.89 s alone (`edges` 2.50 s, `nodes` 0.83 s). Re-check this gate after
+Phase I5 removes redundant `extra_json` provenance bloat and prunes/defers
+secondary indexes.
 
 #### Phase I4 — Incremental post-processing passes and SQLite query fixes
 

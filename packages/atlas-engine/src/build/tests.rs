@@ -756,3 +756,68 @@ fn build_graph_notifies_progress_events() {
     )));
     assert!(recorded.contains(&BuildProgressEvent::Finished));
 }
+
+#[test]
+fn parallel_call_reconcile_is_deterministic_across_repeated_builds() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_root = dir.path();
+    git(repo_root, &["init", "--quiet"]);
+    std::fs::write(
+        repo_root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo_root.join("src")).unwrap();
+    std::fs::write(
+        repo_root.join("src/lib.rs"),
+        "pub mod helper;\npub mod caller;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo_root.join("src/helper.rs"),
+        "pub fn compute_value(x: i32) -> i32 { x + 1 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo_root.join("src/caller.rs"),
+        "use crate::helper::compute_value;\npub fn run() -> i32 { compute_value(41) }\n",
+    )
+    .unwrap();
+    git(repo_root, &["add", "."]);
+    git(repo_root, &["commit", "--quiet", "-m", "init"]);
+
+    let utf8_root = Utf8Path::from_path(repo_root).unwrap();
+    let repo_id = atlas_repo::stable_repo_id(utf8_root);
+
+    let snapshot_edges = |db_name: &str| {
+        let db_path = repo_root.join(db_name);
+        let summary = build_graph(
+            utf8_root,
+            db_path.to_str().unwrap(),
+            &BuildOptions {
+                fail_fast: true,
+                backup: crate::backup::BackupPolicy::disabled(),
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        let store = Store::open(db_path.to_str().unwrap()).unwrap();
+        let mut edges: Vec<(String, String, String, Option<String>)> = store
+            .all_edges_by_file_for_repo(&repo_id)
+            .unwrap()
+            .into_values()
+            .flatten()
+            .map(|e| (e.file_path, e.source_qn, e.target_qn, e.confidence_tier))
+            .collect();
+        edges.sort();
+        (edges, summary.reachability)
+    };
+
+    let (edges_a, reach_a) = snapshot_edges("a.db");
+    let (edges_b, reach_b) = snapshot_edges("b.db");
+    assert_eq!(edges_a, edges_b);
+    assert_eq!(reach_a, reach_b);
+    assert!(edges_a.iter().any(|(_, src, dst, _)| {
+        src == "src/caller.rs::fn::run" && dst == "src/helper.rs::fn::compute_value"
+    }));
+}

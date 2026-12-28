@@ -94,13 +94,37 @@ impl Store {
     }
 
     /// Apply performance-tuned SQLite PRAGMAs for bulk indexing/build transactions.
+    ///
+    /// Disables WAL auto-checkpointing during bulk ingestion so SQLite does not
+    /// stall mid-build; pair with [`Self::finish_bulk_build`] when done.
     pub fn tune_for_bulk_build(&self) -> Result<()> {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
-        self.conn
-            .execute_batch(
-                "PRAGMA synchronous = NORMAL;\nPRAGMA temp_store = MEMORY;\nPRAGMA cache_size = -64000;",
-            )
-            .map_err(db_err)?;
+        for sql in &[
+            "PRAGMA synchronous = NORMAL",
+            "PRAGMA temp_store = MEMORY",
+            "PRAGMA cache_size = -64000",
+            "PRAGMA wal_autocheckpoint = 0",
+        ] {
+            let mut stmt = self.conn.prepare(sql).map_err(db_err)?;
+            let mut rows = stmt.query([]).map_err(db_err)?;
+            while rows.next().map_err(db_err)?.is_some() {}
+        }
+        Ok(())
+    }
+
+    /// Restore standard WAL auto-checkpointing and run one passive checkpoint
+    /// after a bulk build or update finishes.
+    pub fn finish_bulk_build(&self) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA wal_autocheckpoint = 400")
+                .map_err(db_err)?;
+            let mut rows = stmt.query([]).map_err(db_err)?;
+            while rows.next().map_err(db_err)?.is_some() {}
+        }
+        self.wal_checkpoint()?;
         Ok(())
     }
     /// Begin an explicit immediate transaction.
@@ -129,9 +153,12 @@ impl Store {
     /// Explicitly checkpoint WAL frames back to the main database file.
     pub fn wal_checkpoint(&self) -> Result<()> {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
-        self.conn
-            .execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
+        let mut stmt = self
+            .conn
+            .prepare("PRAGMA wal_checkpoint(PASSIVE)")
             .map_err(db_err)?;
+        let mut rows = stmt.query([]).map_err(db_err)?;
+        while rows.next().map_err(db_err)?.is_some() {}
         Ok(())
     }
 

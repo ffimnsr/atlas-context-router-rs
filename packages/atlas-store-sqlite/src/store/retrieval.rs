@@ -202,6 +202,141 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     dot / (norm_a * norm_b)
 }
 
+/// Upsert retrieval chunks inside an already-open SQLite transaction,
+/// preserving embeddings for chunks whose text did not change.
+pub(super) fn do_replace_chunks_for_parsed_files(
+    conn: &rusqlite::Connection,
+    source_repo_id: &str,
+    files: &[&ParsedFile],
+) -> Result<usize> {
+    let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+    let mut select_stmt = conn
+        .prepare_cached(
+            "SELECT rc.id, rc.node_qn, rc.chunk_idx, rc.text, rc.embedding
+             FROM retrieval_chunks rc
+             WHERE rc.source_repo_id = ?1
+               AND rc.node_qn IN (
+                   SELECT qualified_name FROM nodes
+                   WHERE source_repo_id = ?1 AND file_path = ?2
+               )",
+        )
+        .map_err(db_err)?;
+    let mut delete_stmt = conn
+        .prepare_cached(
+            "DELETE FROM retrieval_chunks
+             WHERE source_repo_id = ?1
+               AND node_qn IN (
+                   SELECT qualified_name FROM nodes
+                   WHERE source_repo_id = ?1 AND file_path = ?2
+               )",
+        )
+        .map_err(db_err)?;
+    let mut upsert_stmt = conn
+        .prepare_cached(
+            "INSERT INTO retrieval_chunks (source_repo_id, node_qn, chunk_idx, text, embedding)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(source_repo_id, node_qn, chunk_idx)
+             DO UPDATE SET text = excluded.text, embedding = excluded.embedding
+             RETURNING id",
+        )
+        .map_err(db_err)?;
+
+    let mut written = 0usize;
+    for parsed_file in files {
+        type ChunkKey = (String, i32);
+        type ChunkSnapshot = (String, Option<Vec<u8>>);
+        let mut previous: HashMap<ChunkKey, ChunkSnapshot> = HashMap::new();
+        let mut old_ids: Vec<i64> = Vec::new();
+        {
+            let rows = select_stmt
+                .query_map(params![source_repo_id, parsed_file.path], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i32>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<Vec<u8>>>(4)?,
+                    ))
+                })
+                .map_err(db_err)?;
+            for row in rows {
+                let (id, node_qn, chunk_idx, text, embedding) = row.map_err(db_err)?;
+                old_ids.push(id);
+                previous.insert((node_qn, chunk_idx), (text, embedding));
+            }
+        }
+
+        if !old_ids.is_empty() {
+            let _ = crate::vec_index::delete_ids(conn, &old_ids);
+            delete_stmt
+                .execute(params![source_repo_id, parsed_file.path])
+                .map_err(db_err)?;
+        }
+        for node in &parsed_file.nodes {
+            let text = node.chunk_text();
+            let embedding = previous
+                .get(&(node.qualified_name.clone(), 0))
+                .filter(|(old_text, _)| old_text == &text)
+                .and_then(|(_, embedding)| embedding.clone());
+            if let Some(blob) = embedding.as_deref() {
+                let new_id: i64 = upsert_stmt
+                    .query_row(
+                        params![source_repo_id, node.qualified_name, 0, text, blob],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_err)?;
+                if let Err(error) = crate::vec_index::upsert(conn, new_id, blob) {
+                    tracing::debug!(chunk_id = new_id, "vec0 index update failed: {error}");
+                }
+            } else {
+                let mut insert_plain = conn
+                    .prepare_cached(
+                        "INSERT INTO retrieval_chunks (source_repo_id, node_qn, chunk_idx, text, embedding)
+                         VALUES (?1, ?2, ?3, ?4, NULL)
+                         ON CONFLICT(source_repo_id, node_qn, chunk_idx)
+                         DO UPDATE SET text = excluded.text, embedding = NULL",
+                    )
+                    .map_err(db_err)?;
+                insert_plain
+                    .execute(params![source_repo_id, node.qualified_name, 0, text])
+                    .map_err(db_err)?;
+            }
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
+/// Fast fresh-repo chunk insertion inside an already-open transaction.
+///
+/// Skips `SELECT`/`DELETE`/`vec_index` work because the repository slice was
+/// just cleared and has no pre-existing chunks or embeddings.
+pub(super) fn do_insert_fresh_chunks_for_parsed_files(
+    conn: &rusqlite::Connection,
+    source_repo_id: &str,
+    files: &[&ParsedFile],
+) -> Result<usize> {
+    let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+    let mut insert_stmt = conn
+        .prepare_cached(
+            "INSERT OR REPLACE INTO retrieval_chunks
+                 (source_repo_id, node_qn, chunk_idx, text, embedding)
+             VALUES (?1, ?2, 0, ?3, NULL)",
+        )
+        .map_err(db_err)?;
+    let mut written = 0usize;
+    for parsed_file in files {
+        for node in &parsed_file.nodes {
+            let text = node.chunk_text();
+            insert_stmt
+                .execute(params![source_repo_id, node.qualified_name, text])
+                .map_err(db_err)?;
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
 impl Store {
     /// Insert or update the text for a single retrieval chunk.
     ///
@@ -287,95 +422,8 @@ impl Store {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
         self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
 
-        let result = (|| {
-            // Preserve vectors for chunks whose text did not change. Re-parsing a
-            // file must not force a full re-embed of every symbol it contains.
-            let mut select_stmt = self
-                .conn
-                .prepare(
-                    "SELECT rc.id, rc.node_qn, rc.chunk_idx, rc.text, rc.embedding
-                     FROM retrieval_chunks rc
-                     WHERE rc.source_repo_id = ?1
-                       AND rc.node_qn IN (
-                           SELECT qualified_name FROM nodes
-                           WHERE source_repo_id = ?1 AND file_path = ?2
-                       )",
-                )
-                .map_err(db_err)?;
-            let mut delete_stmt = self
-                .conn
-                .prepare(
-                    "DELETE FROM retrieval_chunks
-                     WHERE source_repo_id = ?1
-                       AND node_qn IN (
-                           SELECT qualified_name FROM nodes
-                           WHERE source_repo_id = ?1 AND file_path = ?2
-                       )",
-                )
-                .map_err(db_err)?;
-            let mut upsert_stmt = self
-                .conn
-                .prepare(
-                    "INSERT INTO retrieval_chunks (source_repo_id, node_qn, chunk_idx, text, embedding)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT(source_repo_id, node_qn, chunk_idx)
-                     DO UPDATE SET text = excluded.text, embedding = excluded.embedding
-                     RETURNING id",
-                )
-                .map_err(db_err)?;
-
-            let mut written = 0usize;
-            for parsed_file in files {
-                type ChunkKey = (String, i32);
-                type ChunkSnapshot = (String, Option<Vec<u8>>);
-                let mut previous: HashMap<ChunkKey, ChunkSnapshot> = HashMap::new();
-                let mut old_ids: Vec<i64> = Vec::new();
-                {
-                    let rows = select_stmt
-                        .query_map(params![source_repo_id, parsed_file.path], |row| {
-                            Ok((
-                                row.get::<_, i64>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, i32>(2)?,
-                                row.get::<_, String>(3)?,
-                                row.get::<_, Option<Vec<u8>>>(4)?,
-                            ))
-                        })
-                        .map_err(db_err)?;
-                    for row in rows {
-                        let (id, node_qn, chunk_idx, text, embedding) = row.map_err(db_err)?;
-                        old_ids.push(id);
-                        previous.insert((node_qn, chunk_idx), (text, embedding));
-                    }
-                }
-
-                let _ = crate::vec_index::delete_ids(&self.conn, &old_ids);
-                delete_stmt
-                    .execute(params![source_repo_id, parsed_file.path])
-                    .map_err(db_err)?;
-                for node in &parsed_file.nodes {
-                    let text = node.chunk_text();
-                    let embedding = previous
-                        .get(&(node.qualified_name.clone(), 0))
-                        .filter(|(old_text, _)| old_text == &text)
-                        .and_then(|(_, embedding)| embedding.clone());
-                    let index_blob = embedding.clone();
-                    let new_id: i64 = upsert_stmt
-                        .query_row(
-                            params![source_repo_id, node.qualified_name, 0, text, embedding],
-                            |row| row.get(0),
-                        )
-                        .map_err(db_err)?;
-                    if let Some(blob) = index_blob.as_deref()
-                        && let Err(error) = crate::vec_index::upsert(&self.conn, new_id, blob)
-                    {
-                        tracing::debug!(chunk_id = new_id, "vec0 index update failed: {error}");
-                    }
-                    written += 1;
-                }
-            }
-            Ok(written)
-        })();
+        let refs: Vec<&ParsedFile> = files.iter().collect();
+        let result = do_replace_chunks_for_parsed_files(&self.conn, source_repo_id, &refs);
 
         match result {
             Ok(written) => {
