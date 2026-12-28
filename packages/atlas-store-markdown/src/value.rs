@@ -76,19 +76,17 @@ impl Value {
 }
 
 /// Render a scalar canonically.
+///
+/// Strings are always double-quoted so YAML frontmatter parsers and syntax
+/// highlighters see an unambiguous text scalar even when prose contains colons,
+/// spaces, or other structural characters.
 pub(crate) fn format_scalar(value: &Value) -> Result<String, String> {
     Ok(match value {
         Value::Null => "null".to_string(),
         Value::Bool(value) => value.to_string(),
         Value::Int(value) => value.to_string(),
         Value::Float(value) => format_float(*value)?,
-        Value::Str(value) => {
-            if is_plain_safe(value) {
-                value.clone()
-            } else {
-                quote_string(value)
-            }
-        }
+        Value::Str(value) => quote_string(value),
         Value::List(_) | Value::Map(_) => return Err("expected a scalar value".to_string()),
     })
 }
@@ -102,38 +100,6 @@ fn format_float(value: f64) -> Result<String, String> {
         out.push_str(".0");
     }
     Ok(out)
-}
-
-/// `true` when a string can be emitted without quotes and parse back as a
-/// string (not as null, bool, or number).
-///
-/// Interior spaces and colons are allowed so human titles, timestamps, and
-/// qualified names stay readable in diffs. Characters with structural meaning
-/// in flow maps (`,`, `{`, `}`, `#`, quotes) force quoting.
-pub(crate) fn is_plain_safe(value: &str) -> bool {
-    if value.is_empty() {
-        return false;
-    }
-    if value.trim() != value {
-        return false;
-    }
-    if matches!(value, "null" | "true" | "false") {
-        return false;
-    }
-    if value.parse::<i64>().is_ok() || looks_like_float(value) {
-        return false;
-    }
-    if !value
-        .chars()
-        .next()
-        .map(|ch| ch.is_ascii_alphanumeric() || ch == '/')
-        .unwrap_or(false)
-    {
-        return false;
-    }
-    value.chars().all(|ch| {
-        ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '@' | '/' | '+' | '-' | ':' | ' ')
-    })
 }
 
 fn looks_like_float(value: &str) -> bool {
@@ -230,27 +196,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_safe_rejects_reserved_and_numeric() {
-        assert!(!is_plain_safe(""));
-        assert!(!is_plain_safe("true"));
-        assert!(!is_plain_safe("null"));
-        assert!(!is_plain_safe("42"));
-        assert!(!is_plain_safe("1.5"));
-        assert!(!is_plain_safe("-leading"));
-        assert!(!is_plain_safe(" leading"));
-        assert!(!is_plain_safe("trailing "));
-        assert!(!is_plain_safe("has,comma"));
-        assert!(!is_plain_safe("{brace}"));
-        assert!(!is_plain_safe("hash # tag"));
-        assert!(is_plain_safe("ci/cd"));
-        assert!(is_plain_safe("atlas-store-markdown"));
-        assert!(is_plain_safe("user@example.com"));
-        assert!(is_plain_safe("Storage direction markdown truth"));
-        assert!(is_plain_safe("2026-11-19T13:26:36Z"));
-        assert!(is_plain_safe(
-            "packages/atlas-session/src/store/memory.rs::fn::store_memory"
-        ));
-        assert!(is_plain_safe("/home/user/repo"));
+    fn strings_always_render_quoted() {
+        for raw in [
+            "plain",
+            "ci/cd",
+            "2026-11-19T13:26:36Z",
+            "Storage direction markdown truth",
+            "reuse prior decision for context: classify_graph_store_error",
+            "true",
+            "null",
+            "42",
+        ] {
+            let rendered = format_scalar(&Value::Str(raw.to_string())).expect("format");
+            assert_eq!(rendered, quote_string(raw), "{raw:?}");
+            assert_eq!(
+                parse_scalar(&rendered).expect("parse"),
+                Value::Str(raw.to_string()),
+                "{raw:?}"
+            );
+        }
     }
 
     #[test]

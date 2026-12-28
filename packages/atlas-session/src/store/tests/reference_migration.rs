@@ -33,7 +33,7 @@ fn rewrite_session_markdown_drops_legacy_repo_root() {
     assert!(
         std::fs::read_to_string(store.markdown.absolute(&relative))
             .unwrap()
-            .contains("repo_root: /legacy/root")
+            .contains("repo_root: \"/legacy/root\"")
     );
 
     let rewritten = store.rewrite_session_markdown().unwrap();

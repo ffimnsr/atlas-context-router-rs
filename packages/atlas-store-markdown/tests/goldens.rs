@@ -22,36 +22,36 @@ fn assert_golden(name: &str, golden: &str) {
 }
 
 const MEMORY: &str = "---
-id: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-title: Storage direction markdown truth
-topic: architecture
-scope: project
-importance: high
+id: \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"
+title: \"Storage direction markdown truth\"
+topic: \"architecture\"
+scope: \"project\"
+importance: \"high\"
 tags:
-  - storage
-  - sqlite
-created_at: 2026-11-19T13:26:36Z
-updated_at: 2026-11-19T13:26:36Z
-source_id: fb86b7e8c8452f7f76e0ad2bbd8ad1a7
+  - \"storage\"
+  - \"sqlite\"
+created_at: \"2026-11-19T13:26:36Z\"
+updated_at: \"2026-11-19T13:26:36Z\"
+source_id: \"fb86b7e8c8452f7f76e0ad2bbd8ad1a7\"
 links:
-  - { id: abc123, relation: refines }
-metadata: { category: decision }
+  - { id: \"abc123\", relation: \"refines\" }
+metadata: { category: \"decision\" }
 ---
 Body text.
 ";
 
 const DECISION: &str = "---
-decision_id: d-001
-session_id: s-001
-query_text: how to store continuity records
+decision_id: \"d-001\"
+session_id: \"s-001\"
+query_text: \"how to store continuity records\"
 source_ids:
-  - fb86b7e8c8452f7f76e0ad2bbd8ad1a7
+  - \"fb86b7e8c8452f7f76e0ad2bbd8ad1a7\"
 related_files:
-  - docs/PLAN-MARKDOWN-STORAGE.md
+  - \"docs/PLAN-MARKDOWN-STORAGE.md\"
 related_symbols:
-  - packages/atlas-session/src/store/memory.rs::fn::store_memory
-created_at: 2026-11-19T13:26:36Z
-updated_at: 2026-11-19T13:26:36Z
+  - \"packages/atlas-session/src/store/memory.rs::fn::store_memory\"
+created_at: \"2026-11-19T13:26:36Z\"
+updated_at: \"2026-11-19T13:26:36Z\"
 ---
 ## Summary
 Markdown is truth.
@@ -62,12 +62,12 @@ Ship the migration.
 ";
 
 const FEEDBACK: &str = "---
-id: f-001
-tool_name: query_graph
-analysis_kind: dead_code
-related_symbol: packages/atlas-core/src/health.rs::fn::classify_graph_store_error
-related_file: packages/atlas-core/src/health.rs
-created_at: 2026-11-19T13:26:36Z
+id: \"f-001\"
+tool_name: \"query_graph\"
+analysis_kind: \"dead_code\"
+related_symbol: \"packages/atlas-core/src/health.rs::fn::classify_graph_store_error\"
+related_file: \"packages/atlas-core/src/health.rs\"
+created_at: \"2026-11-19T13:26:36Z\"
 ---
 ## Predicted
 Caller included.
@@ -78,37 +78,37 @@ Rank distance-one callers first.
 ";
 
 const MEMOIR_GRAPH: &str = "---
-id: g-001
-scope: project
-name: atlas-architecture
-description: Concept map for storage decisions
-created_at: 2026-11-19T13:26:36Z
-updated_at: 2026-11-19T13:26:36Z
+id: \"g-001\"
+scope: \"project\"
+name: \"atlas-architecture\"
+description: \"Concept map for storage decisions\"
+created_at: \"2026-11-19T13:26:36Z\"
+updated_at: \"2026-11-19T13:26:36Z\"
 metadata: {}
 ---
 ";
 
 const MEMOIR_CONCEPT: &str = "---
-id: c-001
-name: markdown-truth
-kind: concept
+id: \"c-001\"
+name: \"markdown-truth\"
+kind: \"concept\"
 relations:
-  - { relation: depends_on, target: derived-index, confidence: 1.0 }
+  - { relation: \"depends_on\", target: \"derived-index\", confidence: 1.0 }
 ---
 Markdown is the source of truth.
 ";
 
 const OVERVIEW: &str = "---
-id: o-001
-subject_id: sub-001
-subject_kind: file
-canonical_file_path: docs/PLAN-MARKDOWN-STORAGE.md
-title: Markdown continuity plan
-commit_sha: abc123def456
-source_kind: manual
+id: \"o-001\"
+subject_id: \"sub-001\"
+subject_kind: \"file\"
+canonical_file_path: \"docs/PLAN-MARKDOWN-STORAGE.md\"
+title: \"Markdown continuity plan\"
+commit_sha: \"abc123def456\"
+source_kind: \"manual\"
 confidence: 0.8
-created_at: 2026-11-19T13:26:36Z
-updated_at: 2026-11-19T13:26:36Z
+created_at: \"2026-11-19T13:26:36Z\"
+updated_at: \"2026-11-19T13:26:36Z\"
 ---
 ## Abstract (L0)
 Plan for markdown truth.
@@ -118,49 +118,49 @@ Plan for markdown truth.
 ";
 
 const TASK: &str = "---
-id: t-001
-title: Implement M0
-status: open
-created_at: 2026-11-19T13:26:36Z
-updated_at: 2026-11-19T13:26:36Z
+id: \"t-001\"
+title: \"Implement M0\"
+status: \"open\"
+created_at: \"2026-11-19T13:26:36Z\"
+updated_at: \"2026-11-19T13:26:36Z\"
 ---
 - [ ] add crate
 - [x] run gates
 ";
 
 const EXPERIENCE: &str = "---
-id: e-001
-source_uri: atlas://symbol/store_memory
-target_uri: atlas://file/memory.rs
-query_text: storage
+id: \"e-001\"
+source_uri: \"atlas://symbol/store_memory\"
+target_uri: \"atlas://file/memory.rs\"
+query_text: \"storage\"
 use_count: 2
 confidence: 0.9
-created_at: 2026-11-19T13:26:36Z
-updated_at: 2026-11-19T13:26:36Z
+created_at: \"2026-11-19T13:26:36Z\"
+updated_at: \"2026-11-19T13:26:36Z\"
 ---
 Edge note.
 ";
 
 const ARTIFACT: &str = "---
-source_id: a-001
-source_type: review_context
-label: Plan review
-session_id: s-001
-created_at: 2026-11-19T13:26:36Z
+source_id: \"a-001\"
+source_type: \"review_context\"
+label: \"Plan review\"
+session_id: \"s-001\"
+created_at: \"2026-11-19T13:26:36Z\"
 symbols:
-  - store_memory
+  - \"store_memory\"
 files:
-  - docs/PLAN-MARKDOWN-STORAGE.md
+  - \"docs/PLAN-MARKDOWN-STORAGE.md\"
 ---
 Raw payload text.
 ";
 
 const SESSION: &str = "---
-session_id: s-001
-repo_root: /home/pastel/Projects/atlas-context-router-rs
-frontend: mcp
-created_at: 2026-11-19T13:26:36Z
-updated_at: 2026-11-19T13:26:36Z
+session_id: \"s-001\"
+repo_root: \"/home/pastel/Projects/atlas-context-router-rs\"
+frontend: \"mcp\"
+created_at: \"2026-11-19T13:26:36Z\"
+updated_at: \"2026-11-19T13:26:36Z\"
 event_count: 2
 ---
 ### e1 2026-11-19T13:23:36Z session-start p=4

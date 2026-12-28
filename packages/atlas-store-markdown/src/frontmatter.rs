@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn canonical_round_trip_is_byte_identical() {
-        let input = "---\ntitle: hello world\ncount: 3\nratio: 1.0\nflag: true\ntags:\n  - ci/cd\n  - storage\nlinks:\n  - { id: abc, relation: refines }\nmetadata: { category: decision }\n---\nbody\n";
+        let input = "---\ntitle: \"hello world\"\ncount: 3\nratio: 1.0\nflag: true\ntags:\n  - \"ci/cd\"\n  - \"storage\"\nlinks:\n  - { id: \"abc\", relation: \"refines\" }\nmetadata: { category: \"decision\" }\n---\nbody\n";
         let (frontmatter, body_offset) = parse_document(input.as_bytes(), &path()).expect("parse");
         let bytes = frontmatter.to_bytes(&path()).expect("serialize");
         let expected = &input.as_bytes()[..body_offset];
@@ -463,6 +463,40 @@ mod tests {
         let map = entries[0].as_map().expect("map");
         assert_eq!(map[1].0, "note");
         assert_eq!(map[1].1.as_str(), Some("a, b"));
+    }
+
+    #[test]
+    fn prose_strings_are_quoted() {
+        let mut frontmatter = Frontmatter::new();
+        frontmatter.set(
+            "summary",
+            Value::str("reuse prior decision for context: classify_graph_store_error"),
+        );
+        frontmatter.set(
+            "rationale",
+            Value::str("stored decision memory matched current context request"),
+        );
+
+        let bytes = frontmatter.to_bytes(&path()).expect("serialize");
+        let text = String::from_utf8(bytes).expect("utf8");
+        assert!(text.contains(
+            "summary: \"reuse prior decision for context: classify_graph_store_error\"\n"
+        ));
+        assert!(
+            text.contains(
+                "rationale: \"stored decision memory matched current context request\"\n"
+            )
+        );
+
+        let (parsed, _) = parse_document(text.as_bytes(), &path()).expect("reparse");
+        assert_eq!(
+            parsed.get_str("summary"),
+            Some("reuse prior decision for context: classify_graph_store_error")
+        );
+        assert_eq!(
+            parsed.get_str("rationale"),
+            Some("stored decision memory matched current context request")
+        );
     }
 
     #[test]

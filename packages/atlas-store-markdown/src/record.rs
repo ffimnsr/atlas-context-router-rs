@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn body_is_verbatim_even_when_it_looks_like_frontmatter() {
-        let input = "---\ntitle: x\n---\n---\nkey: value\n---\n";
+        let input = "---\ntitle: \"x\"\n---\n---\nkey: value\n---\n";
         let record = MarkdownRecord::parse(input.as_bytes(), Path::new("r.md")).expect("parse");
         assert_eq!(record.body, "---\nkey: value\n---\n");
         let bytes = record.to_bytes(Path::new("r.md")).expect("serialize");
@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn crlf_and_bom_body_round_trip() {
-        let input = "---\ntitle: x\n---\n\u{feff}line one\r\nline two\r\n";
+        let input = "---\ntitle: \"x\"\n---\n\u{feff}line one\r\nline two\r\n";
         let record = MarkdownRecord::parse(input.as_bytes(), Path::new("r.md")).expect("parse");
         let bytes = record.to_bytes(Path::new("r.md")).expect("serialize");
         assert_eq!(bytes, input.as_bytes());
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn empty_body_round_trips() {
-        let input = "---\ntitle: x\n---\n";
+        let input = "---\ntitle: \"x\"\n---\n";
         let record = MarkdownRecord::parse(input.as_bytes(), Path::new("r.md")).expect("parse");
         assert_eq!(record.body, "");
         assert_eq!(
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn long_single_line_body_round_trips() {
         let long = "x".repeat(10_000);
-        let input = format!("---\ntitle: x\n---\n{long}");
+        let input = format!("---\ntitle: \"x\"\n---\n{long}");
         let record = MarkdownRecord::parse(input.as_bytes(), Path::new("r.md")).expect("parse");
         assert_eq!(
             record.to_bytes(Path::new("r.md")).expect("serialize"),
