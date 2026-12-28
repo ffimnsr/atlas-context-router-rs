@@ -39,7 +39,7 @@ For terms that are easy to misread in this document:
 
 ## Roadmap Layout
 
-- Focused follow-up patches: External Grammar Offload Patch, Minimal-Context Escalation Metadata Patch, Graph Capability Improvement Patch (graphify-derived), and Subcommand Build Performance & Query Cache Optimization Patch. The retrieval follow-up, runtime classification, reachability, SQLite index audit, tokenizer, markdown continuity storage, and shared parser query migration patches are shipped; see SHIPPED.md. Runtime policy surface is deferred.
+- Focused follow-up patches: External Grammar Offload Patch, Minimal-Context Escalation Metadata Patch, Graph Capability Improvement Patch (graphify-derived), Subcommand Build Performance & Query Cache Optimization Patch, and Ingestion & Update Performance Patch. The retrieval follow-up, runtime classification, reachability, SQLite index audit, tokenizer, markdown continuity storage, and shared parser query migration patches are shipped; see SHIPPED.md. Runtime policy surface is deferred.
 
 ---
 
@@ -815,6 +815,97 @@ Rules:
 - [x] no committed `.atlas` markdown contains an absolute repo root
 - [x] moved checkouts keep artifact scoping through fingerprints
 - [x] legacy artifacts can be migrated explicitly with reference updates
+
+---
+
+### Ingestion & Update Performance Patch
+
+Scope: speed up `atlas build` and `atlas update` ingestion by eliminating SQLite write/delete bottlenecks, parallelizing and batching `reconcile_call_targets`, scoping post-processing passes on incremental updates, deduplicating `extra_json` repo provenance to shrink `worldtree.db`, and removing redundant CLI DB opens and coverage rescans — without altering graph semantics, determinism, or CLI/MCP output contracts.
+
+Baseline (2026-12-28 profile on release binary `1.7.21`, this repository: 1,650 tracked, 1,319 parsed, 33,086 nodes, 118,124 edges, `worldtree.db` 280 MB):
+- Fresh `atlas build --dry-run --no-backup` (scan + hash + parse only): **2.83 s**
+- Fresh `atlas build --no-backup`: **18.34 s** (scan/parse/persist/chunks `6.41 s`, `refresh_import_edges` `0.33 s`, `refresh_heritage_edges` `0.31 s`, `reconcile_call_targets` `8.48 s`, `apply_reference_edges` `0.02 s`, `refresh_doc_mentions` `0.62 s`, `fold_duplicate_edges_for_repo` `1.40 s`, coverage + post-build CLI opens `0.47 s`)
+- Rebuild on populated DB (`--no-backup` / with backup): **25.40 s** / **26.42 s** (+`5.0–6.7 s` upfront 1,474x per-file `delete_file_graph_for_repo`, +`1.0 s` backup + `PRAGMA quick_check`)
+- 1-file `atlas update --files packages/atlas-engine/src/build.rs` (`--no-backup` / with backup): **2.86–3.09 s** / **3.66 s** (actual parse + write + reconcile `0.12 s`; full-repo post-passes `1.90 s`; CLI opens + health probe + coverage `0.92 s`; backup `0.80 s`)
+- 0-file no-op `atlas update --no-backup`: **0.50 s**
+- DB storage profile: `edges` 92 MB (avg `extra_json` 403 B), `nodes` 29 MB (avg `extra_json` 471 B), 18 secondary indexes across `nodes` (11) and `edges` (7) (~115 MB).
+
+Rules:
+- preserve deterministic node/edge/import/heritage/call/mention/fold graph output and multi-repo isolation
+- keep every touched module below 1,000 LOC; split `mutation_replace.rs`, `call_resolution.rs`, `evidence.rs`, and `update.rs` into submodules before growing them
+- keep pre-write backup fail-closed semantics intact (`--no-backup` remains explicit opt-out)
+- preserve CLI and MCP JSON schemas and golden snapshots
+- measure each phase gate on the release binary against the 2026-12-28 baseline
+
+#### Phase I1 — Repo-wide clear and single-pass file read/hash
+
+- [ ] add `Store::clear_repo_graph(&mut self, source_repo_id: &str)` in `packages/atlas-store-sqlite/src/store/mutation.rs` deleting repo edges, `retrieval_chunks`, `vec_index` entries, FTS entries, nodes, and files in a single transaction
+- [ ] replace the per-file `delete_file_graph_for_repo` loop in `packages/atlas-engine/src/build.rs` with `clear_repo_graph` (or diff against `stored_hashes`/`stored_parser_keys` when incremental reuse applies, preserving stale-slice replacement and Phase 9 `parser_key` invalidation)
+- [ ] add `atlas_repo::hash_bytes(&[u8]) -> String` in `packages/atlas-repo/src/hash.rs`
+- [ ] eliminate double/triple disk reads in `packages/atlas-engine/src/build.rs` and `packages/atlas-engine/src/update.rs` by reading file bytes once in the Rayon parse worker and hashing the in-memory buffer
+- [ ] add multi-repo tests verifying `clear_repo_graph` clears only the target `source_repo_id` across `files`, `nodes`, `nodes_fts`, `edges`, and `retrieval_chunks`
+- [ ] gate: rebuild-on-populated-DB `--no-backup` drops by ≥ 5.0 s (≤ 20.0 s)
+
+#### Phase I2 — Call-target reconciliation speedup (`reconcile_call_targets`)
+
+- [ ] switch `nodes_by_file_for_repo`, `edges_by_file_for_repo`, `callable_nodes_by_name`, and `type_nodes_by_name` in `packages/atlas-store-sqlite/src/store/graph.rs` from `conn.prepare` to `conn.prepare_cached`
+- [ ] add a bulk lightweight callable/type lookup query in `packages/atlas-store-sqlite/src/store/graph.rs` returning `(language, name, kind, file_path, qualified_name, parent_name, repo_id, is_interface_method)` without deserializing full `extra_json` blobs
+- [ ] refactor `packages/atlas-engine/src/call_resolution.rs` and `packages/atlas-engine/src/package_resolution.rs` to borrow candidates from the preloaded index instead of cloning `Vec<Node>` per call edge, and parallelize per-file resolution with Rayon
+- [ ] add `Store::apply_edge_mutations_transactional_for_repo` in `packages/atlas-store-sqlite/src/store/mutation_replace.rs` to `UPDATE` only modified edges by `id` and `DELETE` dropped self-loops in one transaction instead of calling `rewrite_file_edges_for_repo` per file
+- [ ] add parity and determinism tests asserting identical resolved call edges, tiers, confidences, and reachability summaries across repeated runs
+- [ ] gate: `reconcile_call_targets` drops from 8.48 s to ≤ 1.5 s on full build
+
+#### Phase I3 — SQLite write-path batching, zero-copy canonicalization, and WAL tuning
+
+- [ ] update `canonicalize_parsed_file` and `canonicalize_graph_slice` in `packages/atlas-store-sqlite/src/store/helpers.rs` to validate paths in place without deep-cloning `Node`/`Edge` vectors when already canonical
+- [ ] add a fresh-repo insert path in `do_replace_file_graph` (`packages/atlas-store-sqlite/src/store/mutation_replace.rs`) and `replace_chunks_for_parsed_files` (`packages/atlas-store-sqlite/src/store/retrieval.rs`) skipping per-file `old_nodes`/`DELETE`/chunk `SELECT` queries when replacing an empty repo slice, and use `prepare_cached` in `retrieval.rs`
+- [ ] combine file graph writes, owner metadata upserts, `parser_key` writes, and chunk upserts into one transaction per batch in `packages/atlas-engine/src/build.rs` and `packages/atlas-engine/src/update.rs`, removing un-transacted autocommits and `chunk_owned` `ParsedFile` clones in `update.rs`
+- [ ] remove per-batch `PRAGMA` re-execution and `PRAGMA wal_checkpoint(PASSIVE)` inside `replace_files_transactional_for_repo`; set `PRAGMA wal_autocheckpoint = 0` during bulk build and execute one checkpoint at build completion
+- [ ] add tests covering mid-batch rollback atomicity and exact parity of persisted files, owners, parser keys, nodes, edges, and chunks
+- [ ] gate: scan + parse + persist phase drops from 6.41 s to ≤ 4.2 s on fresh build
+
+#### Phase I4 — Incremental post-processing passes and SQLite query fixes
+
+- [ ] replace `confidence_tier LIKE ?2` in `Store::delete_edges_by_tier_prefix_for_repo` (`packages/atlas-store-sqlite/src/store/mutation.rs`) with an indexed range predicate (`confidence_tier >= ?2 AND confidence_tier < ?3`) and assert `EXPLAIN QUERY PLAN` uses range bounds on `idx_edges_repo_confidence_tier`
+- [ ] optimize `Store::fold_duplicate_edges_for_repo` (`packages/atlas-store-sqlite/src/store/evidence.rs`) to filter duplicate `(source_qualified, target_qualified, kind)` groups in SQL before JSON parsing, add a `file_paths: Option<&[String]>` scope for incremental `update`, and use `prepare_cached` for row updates
+- [ ] share one preloaded repo node snapshot across `refresh_import_edges`, `refresh_heritage_edges`, `apply_reference_edges`, and `refresh_doc_mentions` during full `build`, and batch all `replace_doc_mention_edges_for_repo` writes in one transaction per pass
+- [ ] add file/export-change scoping to `refresh_import_edges`, `refresh_heritage_edges`, `apply_reference_edges`, and `refresh_doc_mentions` during `update_graph` so unchanged importers/docs are skipped when no relevant exports or markdown files changed
+- [ ] add incremental-vs-full parity tests covering added, modified, renamed, and deleted code and markdown files
+- [ ] gate: 1-file `atlas update --no-backup` post-processing drops from 1.90 s to ≤ 0.15 s; full-build `fold_duplicate_edges_for_repo` drops from 1.40 s to ≤ 0.35 s
+
+#### Phase I5 — DB size reduction (`extra_json` provenance deduplication and index audit)
+
+- [ ] stop duplicating `repo_id`, `repo_root`, and `repo_provenance` JSON inside every `nodes.extra_json` and `edges.extra_json` row in `packages/atlas-engine/src/annotate.rs` and `packages/atlas-store-sqlite/src/store/mutation_replace.rs`; hydrate `repo_provenance` from a per-`Store` cached `repos` map in `row_to_node`/`row_to_edge` (`packages/atlas-store-sqlite/src/store/helpers.rs`)
+- [ ] audit all 18 indexes on `nodes` and `edges` with `EXPLAIN QUERY PLAN` across query/search/trace/update workloads and add an additive migration dropping redundant single-column indexes shadowed by `(source_repo_id, ...)` composite indexes
+- [ ] evaluate deferring non-unique secondary index creation on empty-DB fresh builds and re-creating indexes after bulk insert
+- [ ] add backward-compatibility tests proving legacy DBs with embedded `repo_provenance` deserialize identically and `doctor`/`db_check` provenance checks stay green
+- [ ] gate: `worldtree.db` size drops from 280 MB to ≤ 120 MB; pre-write backup + `PRAGMA quick_check` drops from 0.80–1.02 s to ≤ 0.35 s
+
+#### Phase I6 — CLI lifecycle connection reuse and coverage fast-path
+
+- [ ] reuse one `Store` handle across `prepare_graph_store_rebuild`, `begin_build_for_repo`, `build_graph`/`update_graph`, `finish_build_for_repo`, and `persist_build_recovery_metadata` in `packages/atlas-cli/src/commands/graph/{build,update}.rs` instead of opening SQLite 5 times
+- [ ] compute `CoverageSummary` in `packages/atlas-engine/src/build.rs` directly from `collect_supported_files_with_stats` instead of re-running `git ls-files` and 8 KiB file reads in `packages/atlas-engine/src/coverage.rs`
+- [ ] pass the active `ParserRegistry` (instead of rebuilding `ParserRegistry::with_defaults()`) in `packages/atlas-engine/src/update.rs`, and skip full-worktree coverage rescans on no-op or modify-only updates
+- [ ] avoid running duplicate `PRAGMA quick_check` calls between `inspect_graph_store_health` and `pre_write_backup` when the DB was just verified within the same command
+- [ ] add CLI regression tests asserting byte-identical JSON/text build and update outputs (coverage fields, recovery metadata, no-op update)
+- [ ] gate: 0-file no-op `atlas update --no-backup` drops from 0.50 s to ≤ 0.10 s; 1-file `atlas update --no-backup` runs in ≤ 0.30 s
+
+#### Phase I7 — Release validation
+
+- [ ] run `cargo fmt --all -- --check`
+- [ ] run `cargo clippy --workspace --all-targets -- -D warnings`
+- [ ] run `cargo test --workspace`
+- [ ] build release binary (`cargo build --release`) and record before/after timings for fresh build, rebuild, 1-file update (with and without backup), no-op update, and `worldtree.db` size
+- [ ] verify node counts, edge counts, confidence mix, and query outputs match the pre-patch baseline
+
+#### Patch completion criteria
+
+- [ ] fresh `atlas build --no-backup` on this repo runs in ≤ 5.5 s (down from 18.3 s)
+- [ ] rebuild on populated DB `--no-backup` runs in ≤ 6.0 s (down from 25.4 s)
+- [ ] 1-file `atlas update --no-backup` runs in ≤ 0.30 s (down from 2.9–3.1 s) and with backup ≤ 0.60 s (down from 3.7 s)
+- [ ] 0-file no-op `atlas update --no-backup` runs in ≤ 0.10 s (down from 0.50 s)
+- [ ] `worldtree.db` size ≤ 120 MB (down from 280 MB)
+- [ ] workspace fmt, clippy, unit, integration, and multi-repo isolation tests pass
 
 ---
 
