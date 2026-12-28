@@ -218,7 +218,9 @@ fn token_budget_refill_restores_units_that_still_fit() {
         target: ContextTarget::QualifiedName {
             qname: "src/a.rs::fn_a".to_owned(),
         },
-        token_budget: Some(650),
+        // Budget chosen so trimming drops the edge and non-target node, then
+        // refill restores the edge that still fits after the node drop.
+        token_budget: Some(600),
         ..ContextRequest::default()
     };
     let mut result = build_symbol_context(&store, seed, &req).expect("build symbol context");
@@ -235,7 +237,7 @@ fn token_budget_refill_restores_units_that_still_fit() {
         .payload
         .expect("tight token budget must trim the payload");
     assert!(
-        payload.tokens_estimated <= 650,
+        payload.tokens_estimated <= 600,
         "refill must not exceed the token budget (emitted={})",
         payload.tokens_estimated
     );
@@ -243,7 +245,7 @@ fn token_budget_refill_restores_units_that_still_fit() {
 
     // Drop-only baseline: the same units are trimmed without the refill pass.
     let mut manual = original;
-    while heuristic_tokens(&manual) > 650 {
+    while heuristic_tokens(&manual) > 600 {
         if !super::payload::trim_one_payload_unit(&mut manual) {
             break;
         }

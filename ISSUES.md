@@ -921,11 +921,13 @@ duplicate `PRAGMA quick_check`); fresh `atlas build --no-backup` 6.13 s (engine
 
 #### Phase I7 — Release validation
 
-- [ ] run `cargo fmt --all -- --check`
-- [ ] run `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] run `cargo test --workspace`
-- [ ] build release binary (`cargo build --release`) and record before/after timings for fresh build, rebuild, 1-file update (with and without backup), no-op update, and `worldtree.db` size
-- [ ] verify node counts, edge counts, confidence mix, and query outputs match the pre-patch baseline
+- [x] run `cargo fmt --all -- --check`
+- [x] run `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] run `cargo test --workspace`
+- [x] build release binary (`cargo build --release`) and record before/after timings for fresh build, rebuild, 1-file update (with and without backup), no-op update, and `worldtree.db` size
+- [x] verify node counts, edge counts, confidence mix, and query outputs match the pre-patch baseline
+
+Phase I7 note: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (14.07 s), and `cargo test --workspace` (3,515 passed, 0 failed, 4 ignored) pass. `cargo build --release` produced git `29d6e41` dirty. Release timings on this repo (1,661 scanned / 1,328 parsed; CLI engine time / shell wall time): fresh `atlas build --no-backup` **6.10 s / 8.10 s** (vs 18.34 s baseline; ≤ 5.5 s target still missed); rebuild on populated DB `--no-backup` **6.22 s / 7.86 s** (vs 25.40 s baseline; ≤ 6.0 s target still missed); 1-file `atlas update --no-backup --files packages/atlas-engine/src/build.rs` **0.14 s / 0.55 s**; 1-file with backup **0.22 s / 0.88 s** stale-TTL (backup 26 ms) and **1.38 s / 1.77 s** fresh-TTL (backup 1.22 s reflink verification); 0-file no-op `atlas update --no-backup --staged` **0.02 s / 0.29 s**; fresh `worldtree.db` **181,592,064 B = 173.2 MiB** (vs 280 MB baseline; ≤ 120 MB target remains blocked by the payload floor documented in the Phase I5 note). Baseline parity against the pre-patch `1.7.21` binary on the same tree: node semantic sets are identical (32,497 nodes; build reports 32,595 inserted); the new edge set is an exact superset of the old 119,289 edges plus 882 Markdown mention edges (870 `markdown_mention` + 12 `markdown_mention_path`) from the documented Phase I4 multi-heading overwrite fix; confidence mix matches except `extracted` +882 for those edges (`extracted` 42,624 vs 41,742; `inferred` 9,823; `ambiguous` 67,700). `trace` output is byte-identical; `query` result sets and ordering match (minor score deltas from the added mention edges); `context` adds only the expected mention-derived neighbours and omits per-node `repo_provenance` now hoisted/deduplicated by Phase I5. Also adjusted `context::tests::budget::token_budget_refill_restores_units_that_still_fit` from 650 to 600 tokens so trimming drops the edge and non-target node and refill restores the edge that still fits.
 
 #### Patch completion criteria
 
@@ -934,7 +936,7 @@ duplicate `PRAGMA quick_check`); fresh `atlas build --no-backup` 6.13 s (engine
 - [ ] 1-file `atlas update --no-backup` runs in ≤ 0.30 s (down from 2.9–3.1 s) and with backup ≤ 0.60 s (down from 3.7 s)
 - [ ] 0-file no-op `atlas update --no-backup` runs in ≤ 0.10 s (down from 0.50 s)
 - [ ] `worldtree.db` size ≤ 120 MB (down from 280 MB)
-- [ ] workspace fmt, clippy, unit, integration, and multi-repo isolation tests pass
+- [x] workspace fmt, clippy, unit, integration, and multi-repo isolation tests pass
 
 ---
 
