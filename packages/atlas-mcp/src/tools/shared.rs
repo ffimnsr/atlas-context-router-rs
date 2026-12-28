@@ -159,10 +159,7 @@ pub(super) fn resolve_kind_alias(input: &str) -> String {
 }
 
 pub(crate) fn node_repo_id(node: &atlas_core::Node) -> Option<&str> {
-    node.extra_json
-        .as_object()
-        .and_then(|extra| extra.get("repo_id"))
-        .and_then(|value| value.as_str())
+    node.repo_id()
 }
 
 pub(crate) fn node_repo_json(

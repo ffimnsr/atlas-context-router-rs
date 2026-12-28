@@ -216,7 +216,7 @@ impl Store {
         let sql = format!(
             "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                     language, parent_name, params, return_type, modifiers,
-                    is_test, file_hash, extra_json
+                    is_test, file_hash, extra_json, source_repo_id
              FROM nodes
              WHERE {}
              ORDER BY (line_end - line_start + 1) DESC, qualified_name ASC
@@ -227,11 +227,15 @@ impl Store {
         let params_ref: Vec<&dyn rusqlite::types::ToSql> =
             params.iter().map(|item| item.as_ref()).collect();
         let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
-        let rows = stmt
-            .query_map(params_ref.as_slice(), super::helpers::row_to_node)
-            .map_err(db_err)?
-            .filter_map(|row| row.ok())
-            .collect();
-        Ok(rows)
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt
+                .query_map(params_ref.as_slice(), |row| {
+                    super::helpers::row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|row| row.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 }

@@ -19,6 +19,16 @@ pub struct CollectFilesStats {
     pub skipped_by_size: usize,
 }
 
+/// Top-N unclassified extension counts and total accepted tracked-file count
+/// gathered during a single [`collect_supported_files_with_coverage`] walk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackedCoverageScan {
+    pub files_scanned: usize,
+    pub unclassified_top_extensions: Vec<(String, usize)>,
+}
+
+const COVERAGE_TOP_EXTENSIONS: usize = 5;
+
 enum CheckFileOutcome {
     Accept,
     SkipBySize,
@@ -139,8 +149,39 @@ where
 pub fn collect_supported_files_with_stats<F>(
     repo_root: &Utf8Path,
     max_bytes: Option<u64>,
-    mut supports_path: F,
+    supports_path: F,
 ) -> Result<(Vec<Utf8PathBuf>, CollectFilesStats)>
+where
+    F: FnMut(&Utf8Path) -> bool,
+{
+    let (results, stats, _) =
+        collect_supported_files_inner(repo_root, max_bytes, supports_path, false)?;
+    Ok((results, stats))
+}
+
+/// Collect supported tracked files together with corpus coverage statistics in
+/// a single `git ls-files` pass.
+///
+/// The returned [`TrackedCoverageScan`] uses [`DEFAULT_MAX_FILE_BYTES`] for
+/// coverage accounting so `files_scanned` and `unclassified_top_extensions`
+/// match `collect_files(repo_root, None)` byte-for-byte without a second walk.
+pub fn collect_supported_files_with_coverage<F>(
+    repo_root: &Utf8Path,
+    max_bytes: Option<u64>,
+    supports_path: F,
+) -> Result<(Vec<Utf8PathBuf>, CollectFilesStats, TrackedCoverageScan)>
+where
+    F: FnMut(&Utf8Path) -> bool,
+{
+    collect_supported_files_inner(repo_root, max_bytes, supports_path, true)
+}
+
+fn collect_supported_files_inner<F>(
+    repo_root: &Utf8Path,
+    max_bytes: Option<u64>,
+    mut supports_path: F,
+    collect_coverage: bool,
+) -> Result<(Vec<Utf8PathBuf>, CollectFilesStats, TrackedCoverageScan)>
 where
     F: FnMut(&Utf8Path) -> bool,
 {
@@ -153,6 +194,9 @@ where
     let ignore_patterns = load_atlasignore(repo_root);
     let mut results = Vec::with_capacity(raw.len());
     let mut stats = CollectFilesStats::default();
+    let mut coverage_scanned = 0usize;
+    let mut unclassified: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
 
     for rel_path in raw {
         if should_ignore(rel_path.as_str(), &default_patterns) {
@@ -165,14 +209,42 @@ where
         }
         if !supports_path(rel_path.as_path()) {
             stats.skipped_unsupported += 1;
+            if collect_coverage {
+                let abs = repo_root.join(&rel_path);
+                if matches!(
+                    check_file(&abs, DEFAULT_MAX_FILE_BYTES),
+                    Ok(CheckFileOutcome::Accept)
+                ) {
+                    coverage_scanned += 1;
+                    let extension = rel_path
+                        .extension()
+                        .map(|ext| format!(".{ext}"))
+                        .unwrap_or_else(|| "(none)".to_owned());
+                    *unclassified.entry(extension).or_default() += 1;
+                }
+            }
             tracing::debug!("skipping '{}': unsupported extension", rel_path);
             continue;
         }
         let abs = repo_root.join(&rel_path);
         match check_file(&abs, threshold) {
-            Ok(CheckFileOutcome::Accept) => results.push(rel_path),
+            Ok(CheckFileOutcome::Accept) => {
+                if collect_coverage {
+                    coverage_scanned += 1;
+                }
+                results.push(rel_path);
+            }
             Ok(CheckFileOutcome::SkipBySize) => {
                 stats.skipped_by_size += 1;
+                if collect_coverage
+                    && threshold < DEFAULT_MAX_FILE_BYTES
+                    && matches!(
+                        check_file(&abs, DEFAULT_MAX_FILE_BYTES),
+                        Ok(CheckFileOutcome::Accept)
+                    )
+                {
+                    coverage_scanned += 1;
+                }
                 tracing::debug!("skipping '{}': size budget", rel_path);
             }
             Ok(CheckFileOutcome::SkipOther) => {
@@ -190,7 +262,19 @@ where
         }
     }
 
-    Ok((results, stats))
+    let mut unclassified_top_extensions: Vec<(String, usize)> = unclassified.into_iter().collect();
+    unclassified_top_extensions
+        .sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    unclassified_top_extensions.truncate(COVERAGE_TOP_EXTENSIONS);
+
+    Ok((
+        results,
+        stats,
+        TrackedCoverageScan {
+            files_scanned: coverage_scanned,
+            unclassified_top_extensions,
+        },
+    ))
 }
 
 /// Read `.atlasignore` from the repo root and return non-empty, non-comment
@@ -751,5 +835,64 @@ mod tests {
         let root = Utf8Path::from_path(dir.path()).unwrap();
         let patterns = load_atlasignore(root);
         assert!(patterns.is_empty());
+    }
+
+    #[test]
+    fn collect_supported_files_with_coverage_matches_collect_files_and_skips_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Atlas Test")
+                .env("GIT_AUTHOR_EMAIL", "test@atlas")
+                .env("GIT_COMMITTER_NAME", "Atlas Test")
+                .env("GIT_COMMITTER_EMAIL", "test@atlas")
+                .status()
+                .expect("git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(root.join("a.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(root.join("big.rs"), "a".repeat(200)).unwrap();
+        std::fs::write(root.join("notes.txt"), "hello\n").unwrap();
+        std::fs::write(root.join("schema.sql"), "SELECT 1;\n").unwrap();
+        std::fs::write(root.join("LICENSE"), "MIT\n").unwrap();
+        std::fs::write(root.join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
+        git(&[
+            "add",
+            "a.rs",
+            "big.rs",
+            "notes.txt",
+            "schema.sql",
+            "LICENSE",
+            "blob.bin",
+        ]);
+        git(&["commit", "--quiet", "-m", "init"]);
+
+        let root_utf8 = Utf8Path::from_path(root).unwrap();
+        let (supported, stats, cov) =
+            collect_supported_files_with_coverage(root_utf8, Some(100), |p| {
+                p.extension() == Some("rs")
+            })
+            .unwrap();
+        let baseline = collect_files(root_utf8, None).unwrap();
+
+        assert_eq!(supported, vec![Utf8PathBuf::from("a.rs")]);
+        assert_eq!(stats.skipped_by_size, 1);
+        assert_eq!(stats.skipped_unsupported, 4);
+        // Binary `blob.bin` excluded from `collect_files`, while `big.rs` (< 10 MiB)
+        // is included in `files_scanned` just like `collect_files(root, None)`.
+        assert_eq!(cov.files_scanned, baseline.len());
+        assert_eq!(cov.files_scanned, 5);
+        assert_eq!(
+            cov.unclassified_top_extensions,
+            vec![
+                ("(none)".to_owned(), 1),
+                (".sql".to_owned(), 1),
+                (".txt".to_owned(), 1),
+            ]
+        );
     }
 }

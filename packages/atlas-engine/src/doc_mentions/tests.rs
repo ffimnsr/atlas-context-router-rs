@@ -170,13 +170,9 @@ fn resolves_path_bare_and_rejects_dotted_foreign_qualifier() {
     }));
     assert!(
         mention_edges.iter().all(|edge| {
-            edge.extra_json
-                .get("repo_provenance")
-                .and_then(|value| value.get("repo_id"))
-                .and_then(|value| value.as_str())
-                == Some("repo_a")
+            edge.repo_provenance.as_ref().map(|p| p.repo_id.as_str()) == Some("repo_a")
         }),
-        "mention edges must carry repo provenance for integrity checks"
+        "mention edges must carry hydrated repo provenance for integrity checks"
     );
     assert!(
         !mention_edges
@@ -462,4 +458,74 @@ fn prose_label_requires_section_evidence_and_refresh_is_idempotent() {
             .count(),
         1
     );
+}
+
+#[test]
+fn multi_heading_markdown_preserves_mentions_from_all_headings() {
+    let mut store = Store::open(":memory:").unwrap();
+    store.migrate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    persist(
+        &mut store,
+        vec![
+            vec![
+                file_node("src/lib.rs"),
+                node(
+                    NodeKind::Struct,
+                    "Widget",
+                    "src/lib.rs::struct::Widget",
+                    "src/lib.rs",
+                    Some("src/lib.rs"),
+                ),
+                node(
+                    NodeKind::Struct,
+                    "Gadget",
+                    "src/lib.rs::struct::Gadget",
+                    "src/lib.rs",
+                    Some("src/lib.rs"),
+                ),
+            ],
+            vec![
+                heading(
+                    "docs/multi.md",
+                    "docs/multi.md::heading::document.first",
+                    1,
+                    4,
+                    &[("Widget", 2)],
+                ),
+                heading(
+                    "docs/multi.md",
+                    "docs/multi.md::heading::document.second",
+                    5,
+                    8,
+                    &[("Gadget", 6)],
+                ),
+            ],
+        ],
+    );
+    write_doc(
+        &dir,
+        "docs/multi.md",
+        "# First\n\n`Widget` in `src/lib.rs`\n\n# Second\n\n`Gadget` in `src/lib.rs`\n",
+    );
+    let root = Utf8Path::from_path(dir.path()).unwrap();
+    let summary = refresh_doc_mentions(&mut store, root, "repo_a").unwrap();
+    assert_eq!(summary.docs_scanned, 2);
+    assert_eq!(summary.resolved, 2);
+    let edges = store
+        .edges_by_file_for_repo("repo_a", "docs/multi.md")
+        .unwrap();
+    assert_eq!(
+        edges.len(),
+        2,
+        "both headings must retain their mention edges"
+    );
+    assert!(edges.iter().any(|e| {
+        e.source_qn == "docs/multi.md::heading::document.first"
+            && e.target_qn == "src/lib.rs::struct::Widget"
+    }));
+    assert!(edges.iter().any(|e| {
+        e.source_qn == "docs/multi.md::heading::document.second"
+            && e.target_qn == "src/lib.rs::struct::Gadget"
+    }));
 }

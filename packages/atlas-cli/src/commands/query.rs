@@ -119,11 +119,7 @@ fn query_owner_identity(node: &atlas_core::Node) -> Option<String> {
 }
 
 fn node_repo_id(node: &atlas_core::Node) -> Option<String> {
-    node.extra_json
-        .as_object()
-        .and_then(|extra| extra.get("repo_id"))
-        .and_then(|value| value.as_str())
-        .map(str::to_owned)
+    node.repo_id().map(str::to_owned)
 }
 
 fn repo_aliases(repo_root: &str) -> BTreeMap<String, String> {

@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use atlas_core::{BudgetReport, BuildUpdateBudgetCounters, model::ParsedFile};
 use atlas_parser::{ExternalParserConfig, ParserRegistry};
 use atlas_repo::{
-    collect_supported_files_with_stats, discover_package_owners, find_repo_root, hash_bytes,
+    collect_supported_files_with_coverage, discover_package_owners, find_repo_root, hash_bytes,
     head_ref, stable_repo_id,
 };
 use atlas_store_sqlite::{PreparedFileWrite, Store, prepare_file_write};
@@ -17,7 +17,6 @@ use rayon::prelude::*;
 
 use crate::annotate::{annotate_parsed_file_owner, annotate_parsed_file_repo};
 use crate::build_budget::{BuildBudgetDecision, BuildBudgetTracker};
-use crate::call_resolution::reconcile_call_targets;
 use crate::config::BuildRunBudget;
 use crate::owner_graph::refresh_owner_graphs;
 
@@ -105,18 +104,38 @@ impl BuildSummary {
 /// `repo_root` must be the directory returned by `find_repo_root` (absolute path
 /// string).  `db_path` is the path to the Atlas SQLite database, which must
 /// already exist (run `atlas init` first).
+#[cfg(test)]
 pub fn build_graph(
     repo_root: &Utf8Path,
     db_path: &str,
     opts: &BuildOptions,
 ) -> Result<BuildSummary> {
+    let _ = crate::history_migrate::isolate_history_database(db_path);
+    let mut store =
+        Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
+    build_graph_with_store(repo_root, db_path, &mut store, opts, false)
+}
+
+/// Same as [`build_graph`], reusing an already-open [`Store`] handle so CLI
+/// lifecycle orchestration avoids redundant SQLite opens and migrations.
+pub(crate) fn build_graph_with_store(
+    repo_root: &Utf8Path,
+    db_path: &str,
+    store: &mut Store,
+    opts: &BuildOptions,
+    source_verified_in_command: bool,
+) -> Result<BuildSummary> {
     let started = Instant::now();
     let mut budget = BuildBudgetTracker::new(opts.budget);
 
     let _ = crate::history_migrate::isolate_history_database(db_path);
-    let mut store =
-        Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
-    let backup_info = crate::backup::pre_write_backup(&store, db_path, &opts.backup, opts.dry_run)?;
+    let backup_info = crate::backup::pre_write_backup_with_verified_source(
+        store,
+        db_path,
+        &opts.backup,
+        opts.dry_run,
+        source_verified_in_command,
+    )?;
     store
         .tune_for_bulk_build()
         .context("cannot tune database for bulk build")?;
@@ -159,7 +178,7 @@ pub fn build_graph(
         .file_parser_keys_for_repo(&source_repo_id)
         .context("cannot read stored parser keys")?;
 
-    let (all_files, scan_stats) = collect_supported_files_with_stats(
+    let (all_files, scan_stats, coverage_scan) = collect_supported_files_with_coverage(
         repo_root,
         Some(opts.budget.max_file_bytes),
         |rel_path| registry.supports(rel_path.as_str()),
@@ -324,12 +343,26 @@ pub fn build_graph(
         }
     });
 
+    // On an empty DB (fresh build or single-repo rebuild), defer non-unique
+    // secondary indexes and per-row FTS5 inserts until after bulk load for
+    // faster ingestion and ~98% B-tree page density.
+    let deferred_indexes = if !opts.dry_run {
+        store
+            .begin_deferred_bulk_indexes()
+            .context("cannot defer secondary indexes for bulk build")?
+    } else {
+        false
+    };
+
     // Keep the entire fresh-build parse-and-write stream in one SQLite
     // transaction so WAL commits happen once instead of once per 64-file batch.
-    if !opts.dry_run {
-        store
-            .begin_transaction()
-            .context("cannot start bulk build transaction")?;
+    if !opts.dry_run
+        && let Err(err) = store.begin_transaction()
+    {
+        if deferred_indexes {
+            let _ = store.finish_deferred_bulk_indexes(false);
+        }
+        return Err(err).context("cannot start bulk build transaction");
     }
 
     let write_loop_res: Result<()> = (|| {
@@ -420,7 +453,11 @@ pub fn build_graph(
                     })
                     .collect();
                 let written = store
-                    .write_prepared_fresh_batch_in_txn(&source_repo_id, &entries)
+                    .write_prepared_fresh_batch_in_txn_with_fts(
+                        &source_repo_id,
+                        &entries,
+                        deferred_indexes,
+                    )
                     .context("cannot store parsed files")?;
                 total_nodes += written.nodes_written;
                 total_edges += written.edges_written;
@@ -450,6 +487,9 @@ pub fn build_graph(
     if let Err(err) = write_loop_res {
         if !opts.dry_run {
             let _ = store.rollback_transaction();
+            if deferred_indexes {
+                let _ = store.finish_deferred_bulk_indexes(false);
+            }
         }
         return Err(err);
     }
@@ -458,6 +498,11 @@ pub fn build_graph(
         store
             .commit_bulk_write_transaction()
             .context("cannot commit bulk build transaction")?;
+        if deferred_indexes {
+            store
+                .finish_deferred_node_indexes(true)
+                .context("cannot rebuild node/file indexes and FTS5 after bulk build")?;
+        }
     }
 
     drop(_parse_span);
@@ -468,66 +513,105 @@ pub fn build_graph(
                 phase: "package_owners",
             });
         }
-        refresh_owner_graphs(
-            &mut store,
+        if let Err(err) = refresh_owner_graphs(
+            store,
             repo_root,
             &owners,
             &source_repo_id,
             opts.namespace_qualified_names,
-        )
-        .context("cannot refresh package/workspace nodes")?;
+        ) {
+            if deferred_indexes {
+                let _ = store.finish_deferred_edge_indexes();
+            }
+            return Err(err).context("cannot refresh package/workspace nodes");
+        }
     }
 
     let mut import_edges = crate::import_edges::ImportEdgeSummary::default();
+    let mut heritage = crate::heritage::HeritageSummary::default();
+    let mut mention_resolved = 0usize;
+    let mut mention_ambiguous = 0usize;
+    let mut warnings = Vec::new();
+    let (budget_counters, budget_report) = budget.finish();
+
     if !opts.dry_run {
+        // Load one shared repo node snapshot for import, heritage, reference,
+        // and doc-mention passes (none of which mutate the `nodes` table).
+        let post_snapshot =
+            crate::post_process_snapshot::RepoNodeSnapshot::load(store, repo_root, &source_repo_id)
+                .ok();
+
         if let Some(cb) = &opts.progress {
             cb(BuildProgressEvent::PostProcessStarted {
                 phase: "import_edges",
             });
         }
-        match crate::import_edges::refresh_import_edges(&mut store, repo_root, &source_repo_id) {
+        let import_res = match post_snapshot.as_ref() {
+            Some(snap) => crate::import_edges::refresh_import_edges_with_snapshot(
+                store,
+                repo_root,
+                &source_repo_id,
+                snap,
+                None,
+            )
+            .map(|(summary, _)| summary),
+            None => crate::import_edges::refresh_import_edges(store, repo_root, &source_repo_id),
+        };
+        match import_res {
             Ok(summary) => import_edges = summary,
             Err(err) => {
                 tracing::warn!("import-edge resolution failed during build: {err:#}");
             }
         }
-    }
 
-    let mut heritage = crate::heritage::HeritageSummary::default();
-    if !opts.dry_run {
         if let Some(cb) = &opts.progress {
             cb(BuildProgressEvent::PostProcessStarted { phase: "heritage" });
         }
-        match crate::heritage::refresh_heritage_edges(&mut store, repo_root, &source_repo_id) {
+        let heritage_res = match post_snapshot.as_ref() {
+            Some(snap) => crate::heritage::refresh_heritage_edges_with_snapshot(
+                store,
+                repo_root,
+                &source_repo_id,
+                snap,
+                None,
+            )
+            .map(|(summary, _)| summary),
+            None => crate::heritage::refresh_heritage_edges(store, repo_root, &source_repo_id),
+        };
+        match heritage_res {
             Ok(summary) => heritage = summary,
             Err(err) => {
                 tracing::warn!("heritage-edge resolution failed during build: {err:#}");
             }
         }
-    }
 
-    if !resolved_paths.is_empty() && !opts.dry_run {
-        if let Some(cb) = &opts.progress {
-            cb(BuildProgressEvent::PostProcessStarted {
-                phase: "call_targets",
-            });
-        }
-        match reconcile_call_targets(&mut store, repo_root, &source_repo_id, &resolved_paths) {
-            Ok(reconcile) => {
-                tracing::debug!(
-                    touched_files = reconcile.touched_files,
-                    "call-target reconcile complete"
-                );
-                reachability = reconcile.reachability;
+        if !resolved_paths.is_empty() {
+            if let Some(cb) = &opts.progress {
+                cb(BuildProgressEvent::PostProcessStarted {
+                    phase: "call_targets",
+                });
             }
-            Err(err) => {
-                call_target_reconcile_failures += 1;
-                tracing::warn!("late call-target resolution failed during build: {err:#}");
+            match crate::call_resolution::reconcile_call_targets_with_config(
+                store,
+                repo_root,
+                &source_repo_id,
+                &resolved_paths,
+                post_snapshot.as_ref().map(|snap| &snap.resolver_config),
+            ) {
+                Ok(reconcile) => {
+                    tracing::debug!(
+                        touched_files = reconcile.touched_files,
+                        "call-target reconcile complete"
+                    );
+                    reachability = reconcile.reachability;
+                }
+                Err(err) => {
+                    call_target_reconcile_failures += 1;
+                    tracing::warn!("late call-target resolution failed during build: {err:#}");
+                }
             }
         }
-    }
 
-    if !opts.dry_run {
         if let Some(cb) = &opts.progress {
             cb(BuildProgressEvent::PostProcessStarted {
                 phase: "reference_edges",
@@ -536,12 +620,24 @@ pub fn build_graph(
         let reference_enabled = crate::Config::load(&crate::paths::atlas_dir(repo_root.as_str()))
             .map(|config| config.graph.reference_edges)
             .unwrap_or(true);
-        match crate::reference_edges::apply_reference_edges(
-            &mut store,
-            repo_root,
-            &source_repo_id,
-            reference_enabled,
-        ) {
+        let ref_res = match post_snapshot.as_ref() {
+            Some(snap) => crate::reference_edges::apply_reference_edges_with_snapshot(
+                store,
+                repo_root,
+                &source_repo_id,
+                reference_enabled,
+                snap,
+                None,
+            )
+            .map(|(summary, _)| summary),
+            None => crate::reference_edges::apply_reference_edges(
+                store,
+                repo_root,
+                &source_repo_id,
+                reference_enabled,
+            ),
+        };
+        match ref_res {
             Ok(summary) => tracing::debug!(
                 files = summary.files,
                 edges = summary.edges,
@@ -550,31 +646,40 @@ pub fn build_graph(
             ),
             Err(err) => tracing::warn!("reference-edge pass failed during build: {err:#}"),
         }
-    }
 
-    let (budget_counters, budget_report) = budget.finish();
-    let mut warnings = Vec::new();
-    let mut mention_resolved = 0usize;
-    let mut mention_ambiguous = 0usize;
-    if !opts.dry_run {
         if let Some(cb) = &opts.progress {
             cb(BuildProgressEvent::PostProcessStarted {
                 phase: "doc_mentions",
             });
         }
-        match crate::doc_mentions::refresh_doc_mentions(&mut store, repo_root, &source_repo_id) {
+        let mention_res = match post_snapshot.as_ref() {
+            Some(snap) => crate::doc_mentions::refresh_doc_mentions_with_snapshot(
+                store,
+                repo_root,
+                &source_repo_id,
+                snap,
+                None,
+            )
+            .map(|(summary, _)| summary),
+            None => crate::doc_mentions::refresh_doc_mentions(store, repo_root, &source_repo_id),
+        };
+        match mention_res {
             Ok(summary) => {
                 mention_resolved = summary.resolved;
                 mention_ambiguous = summary.ambiguous;
             }
             Err(err) => warnings.push(format!("doc mention resolution degraded: {err:#}")),
         }
-    }
-    if !opts.dry_run {
+
         if let Some(cb) = &opts.progress {
             cb(BuildProgressEvent::PostProcessStarted {
                 phase: "fold_duplicates",
             });
+        }
+        if deferred_indexes {
+            store
+                .create_deferred_edge_order_index()
+                .context("cannot create idx_edges_order before duplicate edge fold")?;
         }
         match store.fold_duplicate_edges_for_repo(&source_repo_id) {
             Ok(fold) => {
@@ -585,6 +690,11 @@ pub fn build_graph(
                 );
             }
             Err(err) => warnings.push(format!("duplicate edge folding degraded: {err:#}")),
+        }
+        if deferred_indexes {
+            store
+                .finish_deferred_edge_indexes()
+                .context("cannot recreate deferred edge indexes after duplicate fold")?;
         }
     }
     if chunk_upsert_failures > 0 {
@@ -604,8 +714,7 @@ pub fn build_graph(
         ));
     }
 
-    let coverage = crate::coverage::measure_coverage(repo_root, &registry, &store, &source_repo_id)
-        .unwrap_or_default();
+    let coverage = crate::coverage::coverage_from_scan(coverage_scan, store, &source_repo_id);
     let summary = BuildSummary {
         scanned,
         skipped_unsupported,
@@ -620,7 +729,7 @@ pub fn build_graph(
         heritage,
         files_scanned: coverage.files_scanned,
         files_represented: coverage.files_represented,
-        unclassified_top_extensions: coverage.unclassified_top_extensions,
+        unclassified_top_extensions: coverage.unclassified_top_extensions.clone(),
         nodes_inserted: total_nodes,
         edges_inserted: total_edges,
         warnings,
@@ -651,6 +760,8 @@ pub fn build_graph(
         store
             .set_parser_fingerprint(&source_repo_id, &fingerprint)
             .context("cannot record parser fingerprint")?;
+        let cov_key = crate::coverage::coverage_cache_key(&fingerprint, &opts.extension_language);
+        crate::coverage::persist_coverage_cache(store, &source_repo_id, &cov_key, &coverage);
         if let Err(error) = store.finish_bulk_build() {
             tracing::warn!("cannot finish bulk WAL checkpoint after build: {error:#}");
         }

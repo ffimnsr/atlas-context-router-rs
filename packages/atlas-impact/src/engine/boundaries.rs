@@ -34,18 +34,13 @@ pub(crate) fn detect_boundary_violations(base: &ImpactResult) -> Vec<BoundaryVio
     };
 
     let repo_of = |node: &Node| -> String {
-        node.extra_json
-            .as_object()
-            .and_then(|extra| extra.get("repo_id"))
-            .and_then(|value| value.as_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                node.file_path
-                    .split('/')
-                    .next()
-                    .unwrap_or(&node.file_path)
-                    .to_string()
-            })
+        node.repo_id().map(str::to_owned).unwrap_or_else(|| {
+            node.file_path
+                .split('/')
+                .next()
+                .unwrap_or(&node.file_path)
+                .to_string()
+        })
     };
 
     let changed_modules: HashSet<String> = base

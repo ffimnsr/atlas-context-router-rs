@@ -163,3 +163,37 @@ fn auto_quarantine_requires_explicit_opt_in_outside_build_update() {
             .is_some_and(|text| { text.contains("requires explicit opt-in") })
     );
 }
+
+#[test]
+fn prepare_graph_store_rebuild_with_store_reuses_handle_and_tracks_verification() {
+    let (_dir, path, store) = open_file_backed();
+    drop(store);
+
+    let first = Store::prepare_graph_store_rebuild_with_store(
+        &path,
+        crate::GraphRecoveryMode::AutoQuarantineAndRebuild,
+        true,
+    )
+    .expect("first prepare must succeed");
+    assert!(first.recovery.health_class.is_none());
+    assert!(
+        first.verified_in_command,
+        "first prepare on unprobed DB must run quick_check"
+    );
+    let reopened = first.store.expect("must return reusable Store handle");
+    assert!(reopened.last_integrity_probe_at().unwrap().is_some());
+    drop(reopened);
+
+    let second = Store::prepare_graph_store_rebuild_with_store(
+        &path,
+        crate::GraphRecoveryMode::AutoQuarantineAndRebuild,
+        true,
+    )
+    .expect("second prepare must succeed");
+    assert!(second.recovery.health_class.is_none());
+    assert!(
+        !second.verified_in_command,
+        "second prepare within 300s TTL must skip duplicate quick_check"
+    );
+    assert!(second.store.is_some());
+}

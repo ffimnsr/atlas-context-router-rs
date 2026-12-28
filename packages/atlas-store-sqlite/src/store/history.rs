@@ -152,6 +152,7 @@ impl Store {
             params![root_path],
             |r| r.get(0),
         )?;
+        self.invalidate_repo_provenance_cache();
         Ok(id)
     }
 

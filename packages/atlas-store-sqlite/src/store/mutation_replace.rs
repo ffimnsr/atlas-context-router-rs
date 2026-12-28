@@ -17,91 +17,95 @@ use super::{
 #[derive(Debug)]
 pub(super) struct ProvenanceContext<'a> {
     default_provenance: &'a RepoProvenance,
-    default_prov_val: serde_json::Value,
-    default_extra_json_str: String,
 }
 
 impl<'a> ProvenanceContext<'a> {
     pub(super) fn new(default_provenance: &'a RepoProvenance) -> Self {
-        let default_prov_val =
-            serde_json::to_value(default_provenance).unwrap_or(serde_json::Value::Null);
-        let mut default_extra = serde_json::Map::new();
-        default_extra.insert(
-            "repo_id".to_owned(),
-            serde_json::Value::String(default_provenance.repo_id.clone()),
-        );
-        default_extra.insert("repo_provenance".to_owned(), default_prov_val.clone());
-        let default_extra_json_str =
-            serde_json::to_string(&serde_json::Value::Object(default_extra))
-                .unwrap_or_else(|_| "{}".to_owned());
-
-        Self {
-            default_provenance,
-            default_prov_val,
-            default_extra_json_str,
-        }
+        Self { default_provenance }
     }
 
+    /// Serialize `extra_json` without duplicating default per-row repo
+    /// provenance (`repo_id`, `repo_root`, `repo_provenance`), which is
+    /// stored once in `source_repo_id` + `repos` and hydrated on read.
+    ///
+    /// Returns `Ok(None)` (SQL `NULL`) when no custom metadata remains.
+    /// Explicit cross-repo overrides (different `repo_id` or `remote_url`)
+    /// are still persisted so round-trip fidelity is preserved.
     pub(super) fn serialize_extra(
         &self,
         extra_json: &serde_json::Value,
         item_provenance: Option<&RepoProvenance>,
-    ) -> Result<Cow<'_, str>> {
-        let is_default_prov = item_provenance.is_none()
-            || matches!(item_provenance, Some(p) if p == self.default_provenance);
+    ) -> Result<Option<Cow<'_, str>>> {
+        let has_override_prov = matches!(
+            item_provenance,
+            Some(p)
+                if p.repo_id != self.default_provenance.repo_id || p.remote_url.is_some()
+        );
 
         let is_empty_extra =
             extra_json.is_null() || extra_json.as_object().is_some_and(|m| m.is_empty());
 
-        if is_default_prov && is_empty_extra {
-            return Ok(Cow::Borrowed(&self.default_extra_json_str));
-        }
-
-        let prov = item_provenance.unwrap_or(self.default_provenance);
-        if let Some(map) = extra_json.as_object()
-            && map.contains_key("repo_id")
-            && map.contains_key("repo_provenance")
-        {
+        if !has_override_prov {
+            if is_empty_extra {
+                return Ok(None);
+            }
+            if let Some(map) = extra_json.as_object() {
+                let has_redundant_keys = map.contains_key("repo_id")
+                    || map.contains_key("repo_root")
+                    || map.contains_key("repo_provenance");
+                if !has_redundant_keys {
+                    return serde_json::to_string(extra_json)
+                        .map(|s| Some(Cow::Owned(s)))
+                        .map_err(AtlasError::Serde);
+                }
+                // Strip only provenance keys that match this row's repo; keep
+                // explicit cross-repo provenance overrides intact.
+                let mut filtered = map.clone();
+                let same_repo_id = filtered
+                    .get("repo_id")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|id| id == self.default_provenance.repo_id);
+                let same_prov_repo = filtered
+                    .get("repo_provenance")
+                    .and_then(|v| v.get("repo_id"))
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|id| id == self.default_provenance.repo_id);
+                let has_remote = filtered
+                    .get("repo_provenance")
+                    .and_then(|v| v.get("remote_url"))
+                    .and_then(|v| v.as_str())
+                    .is_some();
+                if same_repo_id && same_prov_repo && !has_remote {
+                    filtered.remove("repo_id");
+                    filtered.remove("repo_root");
+                    filtered.remove("repo_provenance");
+                }
+                if filtered.is_empty() {
+                    return Ok(None);
+                }
+                return serde_json::to_string(&serde_json::Value::Object(filtered))
+                    .map(|s| Some(Cow::Owned(s)))
+                    .map_err(AtlasError::Serde);
+            }
             return serde_json::to_string(extra_json)
-                .map(Cow::Owned)
+                .map(|s| Some(Cow::Owned(s)))
                 .map_err(AtlasError::Serde);
         }
 
+        let prov = item_provenance.expect("override provenance checked above");
         let mut extra = extra_json.as_object().cloned().unwrap_or_default();
-        if !extra.contains_key("repo_id") {
-            extra.insert(
-                "repo_id".to_owned(),
-                serde_json::Value::String(prov.repo_id.clone()),
-            );
-        }
-        if !extra.contains_key("repo_provenance") {
-            let prov_val = if is_default_prov {
-                self.default_prov_val.clone()
-            } else {
-                serde_json::to_value(prov).unwrap_or(serde_json::Value::Null)
-            };
-            extra.insert("repo_provenance".to_owned(), prov_val);
-        }
-
+        extra.insert(
+            "repo_id".to_owned(),
+            serde_json::Value::String(prov.repo_id.clone()),
+        );
+        extra.insert(
+            "repo_provenance".to_owned(),
+            serde_json::to_value(prov).unwrap_or(serde_json::Value::Null),
+        );
         serde_json::to_string(&serde_json::Value::Object(extra))
-            .map(Cow::Owned)
+            .map(|s| Some(Cow::Owned(s)))
             .map_err(AtlasError::Serde)
     }
-}
-
-#[allow(dead_code, clippy::too_many_arguments)]
-pub(super) fn upsert_repo_provenance_json(
-    extra_json: &serde_json::Value,
-    provenance: &RepoProvenance,
-) -> serde_json::Value {
-    let mut extra = extra_json.as_object().cloned().unwrap_or_default();
-    extra
-        .entry("repo_id".to_owned())
-        .or_insert_with(|| serde_json::Value::String(provenance.repo_id.clone()));
-    extra
-        .entry("repo_provenance".to_owned())
-        .or_insert_with(|| serde_json::to_value(provenance).unwrap_or(serde_json::Value::Null));
-    serde_json::Value::Object(extra)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -305,7 +309,7 @@ pub(super) fn insert_nodes_and_edges(
                     n.modifiers,
                     n.is_test as i32,
                     n.file_hash,
-                    extra.as_ref(),
+                    extra.as_deref(),
                     source_repo_id,
                     rationale.as_deref(),
                 ])
@@ -351,7 +355,7 @@ pub(super) fn insert_nodes_and_edges(
                     e.line,
                     e.confidence,
                     e.confidence_tier,
-                    extra.as_ref(),
+                    extra.as_deref(),
                     source_repo_id,
                 ])
                 .map_err(db_err)?;
@@ -448,7 +452,7 @@ impl Store {
                             upd.target_qn,
                             upd.confidence,
                             upd.confidence_tier,
-                            extra.as_ref(),
+                            extra.as_deref(),
                             upd.id,
                             source_repo_id,
                         ])
@@ -491,7 +495,7 @@ impl Store {
                             edge.line,
                             edge.confidence,
                             edge.confidence_tier,
-                            extra.as_ref(),
+                            extra.as_deref(),
                             source_repo_id,
                         ])
                         .map_err(db_err)?;
@@ -557,7 +561,7 @@ impl Store {
                             edge.line,
                             edge.confidence,
                             edge.confidence_tier,
-                            extra.as_ref(),
+                            extra.as_deref(),
                             source_repo_id,
                         ])
                         .map_err(db_err)?;
@@ -647,22 +651,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn provenance_context_empty_matches_upsert_repo_provenance_json() {
+    fn provenance_context_omits_default_provenance_for_empty_extra() {
         let prov =
             RepoProvenance::new("test_repo".to_owned()).with_repo_fingerprint("repo_fp_test_repo");
         let ctx = ProvenanceContext::new(&prov);
 
-        let empty = json!(null);
-        let expected = upsert_repo_provenance_json(&empty, &prov);
-        let serialized = ctx.serialize_extra(&empty, None).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(parsed, expected);
-
-        let empty_obj = json!({});
-        let expected_obj = upsert_repo_provenance_json(&empty_obj, &prov);
-        let serialized_obj = ctx.serialize_extra(&empty_obj, None).unwrap();
-        let parsed_obj: serde_json::Value = serde_json::from_str(&serialized_obj).unwrap();
-        assert_eq!(parsed_obj, expected_obj);
+        assert!(ctx.serialize_extra(&json!(null), None).unwrap().is_none());
+        assert!(ctx.serialize_extra(&json!({}), None).unwrap().is_none());
+        let redundant = json!({
+            "repo_id": "test_repo",
+            "repo_root": "/tmp/repo",
+            "repo_provenance": { "repo_id": "test_repo" }
+        });
+        assert!(
+            ctx.serialize_extra(&redundant, Some(&prov))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -675,21 +680,27 @@ mod tests {
             "rationale": [{"text": "why this exists"}],
             "custom_tag": 42
         });
-        let serialized = ctx.serialize_extra(&custom_extra, None).unwrap();
+        let serialized = ctx.serialize_extra(&custom_extra, None).unwrap().unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
         assert_eq!(parsed["custom_tag"], 42);
-        assert_eq!(parsed["repo_id"], "default_repo");
+        assert!(parsed.get("repo_id").is_none());
+        assert!(parsed.get("repo_provenance").is_none());
         assert_eq!(parsed["rationale"][0]["text"], "why this exists");
 
-        // Custom provenance override
+        // Custom provenance override for a different repo must still persist.
         let override_prov =
             RepoProvenance::new("override_repo".to_owned()).with_repo_fingerprint("fp_override");
         let serialized_override = ctx
             .serialize_extra(&custom_extra, Some(&override_prov))
+            .unwrap()
             .unwrap();
         let parsed_override: serde_json::Value =
             serde_json::from_str(&serialized_override).unwrap();
         assert_eq!(parsed_override["repo_id"], "override_repo");
+        assert_eq!(
+            parsed_override["repo_provenance"]["repo_id"],
+            "override_repo"
+        );
     }
 
     #[test]

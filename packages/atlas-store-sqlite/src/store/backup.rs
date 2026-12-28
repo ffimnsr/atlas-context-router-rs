@@ -29,9 +29,41 @@ pub fn backup_sqlite_database(source: &str, destination: &str) -> Result<BackupI
 }
 
 impl super::Store {
-    /// Back up this store's database to `destination`.
+    /// Back up this store's database to `destination` and verify it with
+    /// `PRAGMA quick_check`.
     pub fn backup_to(&self, destination: &str) -> Result<BackupInfo> {
-        backup_connection(&self.conn, destination)
+        self.backup_to_with_verified_source(destination, false)
+    }
+
+    /// Back up this store's database to `destination`.
+    ///
+    /// When `source_verified_in_command` is true, the caller already ran
+    /// `PRAGMA quick_check` on this exact database within the same command
+    /// before any mutation; the backup copy is still verified readable
+    /// (`PRAGMA schema_version` + non-zero size, fail-closed on any error)
+    /// without running a duplicate full-DB `PRAGMA quick_check` scan.
+    ///
+    /// When `source_verified_in_command` is false, full `PRAGMA quick_check`
+    /// runs on the backup copy and updates `last_integrity_probe_at` on the
+    /// source store so subsequent readiness checks see the verified timestamp.
+    pub fn backup_to_with_verified_source(
+        &self,
+        destination: &str,
+        source_verified_in_command: bool,
+    ) -> Result<BackupInfo> {
+        let verify = if source_verified_in_command {
+            verify_backup_readable
+        } else {
+            verify_quick_check
+        };
+        let info = backup_connection_with(&self.conn, destination, verify)?;
+        if !source_verified_in_command
+            && let Ok(now) = time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+        {
+            let _ = self.record_integrity_probe_at(&now);
+        }
+        Ok(info)
     }
 }
 
@@ -45,6 +77,16 @@ fn verify_quick_check(target: &rusqlite::Connection) -> Result<()> {
         .context("cannot run quick_check on backup copy")?;
     if quick_check != "ok" {
         anyhow::bail!("backup quick_check failed: {quick_check}");
+    }
+    Ok(())
+}
+
+fn verify_backup_readable(target: &rusqlite::Connection) -> Result<()> {
+    let schema_version: i64 = target
+        .query_row("PRAGMA schema_version", [], |row| row.get(0))
+        .context("cannot read schema_version from backup copy")?;
+    if schema_version <= 0 {
+        anyhow::bail!("backup schema_version is empty ({schema_version})");
     }
     Ok(())
 }
@@ -355,5 +397,35 @@ mod tests {
         std::fs::write(dir.path().join("worldtree-20260104T000000Z.db"), b"x").unwrap();
         prune_backups(dir.path(), 10).unwrap();
         assert_eq!(list_backups(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn backup_with_verified_source_validates_copy_and_unverified_records_probe() {
+        let store = store_with_data();
+        assert!(store.last_integrity_probe_at().unwrap().is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let verified_path = dir.path().join("verified.db");
+        let info = store
+            .backup_to_with_verified_source(verified_path.to_str().unwrap(), true)
+            .unwrap();
+        assert!(info.quick_check_ok);
+        assert!(info.bytes > 0);
+        let copy = super::super::Store::open(verified_path.to_str().unwrap()).unwrap();
+        assert!(copy.file_hash("src/a.rs").unwrap().is_some());
+        assert!(
+            store.last_integrity_probe_at().unwrap().is_none(),
+            "in-command verified path leaves source probe timestamp untouched"
+        );
+
+        let full_path = dir.path().join("full.db");
+        let full_info = store
+            .backup_to_with_verified_source(full_path.to_str().unwrap(), false)
+            .unwrap();
+        assert!(full_info.quick_check_ok);
+        assert!(
+            store.last_integrity_probe_at().unwrap().is_some(),
+            "full backup quick_check must record last_integrity_probe_at"
+        );
     }
 }

@@ -682,8 +682,16 @@ fn build_graph_namespaces_qualified_name_collisions_across_repos() {
 
     assert_eq!(node_a.file_path, "src/lib.rs");
     assert_eq!(node_b.file_path, "src/lib.rs");
-    assert_eq!(node_a.extra_json["repo_id"], serde_json::json!(repo_a_id));
-    assert_eq!(node_b.extra_json["repo_id"], serde_json::json!(repo_b_id));
+    assert_eq!(
+        node_a.repo_provenance.as_ref().map(|p| p.repo_id.as_str()),
+        Some(repo_a_id.as_str())
+    );
+    assert_eq!(
+        node_b.repo_provenance.as_ref().map(|p| p.repo_id.as_str()),
+        Some(repo_b_id.as_str())
+    );
+    assert!(node_a.extra_json.get("repo_id").is_none());
+    assert!(node_b.extra_json.get("repo_id").is_none());
     assert_ne!(node_a.qualified_name, node_b.qualified_name);
     assert!(
         store

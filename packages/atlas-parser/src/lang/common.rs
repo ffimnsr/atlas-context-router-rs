@@ -23,6 +23,19 @@ pub(crate) fn caller_simple_name(caller_qn: &str) -> &str {
         .unwrap_or(caller_qn)
 }
 
+const MAX_CALL_TEXT_BYTES: usize = 256;
+
+fn bounded_call_text(value: &str) -> &str {
+    if value.len() <= MAX_CALL_TEXT_BYTES {
+        return value;
+    }
+    let mut end = MAX_CALL_TEXT_BYTES;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
 /// Build a `calls` edge with same-file/text confidence and callee metadata.
 pub(crate) fn call_edge(
     caller: &str,
@@ -43,9 +56,9 @@ pub(crate) fn call_edge(
         confidence: if same_file { 0.8 } else { 0.3 },
         confidence_tier: Some(if same_file { "same_file" } else { "text" }.to_owned()),
         extra_json: serde_json::json!({
-            "callee_text": text,
+            "callee_text": bounded_call_text(text),
             "callee_name": caller_simple_name(callee),
-            "receiver_text": receiver,
+            "receiver_text": receiver.map(bounded_call_text),
         }),
         repo_provenance: None,
     }
@@ -203,5 +216,21 @@ mod tests {
         let cross_file = call_edge("caller", "callee", "src/lib.rs", 9, "callee", None, false);
         assert_eq!(cross_file.confidence, 0.3);
         assert_eq!(cross_file.confidence_tier.as_deref(), Some("text"));
+    }
+
+    #[test]
+    fn bounded_call_text_caps_oversized_ascii_and_utf8_boundaries() {
+        assert_eq!(bounded_call_text("short"), "short");
+
+        let ascii = "x".repeat(500);
+        assert_eq!(bounded_call_text(&ascii).len(), MAX_CALL_TEXT_BYTES);
+
+        // 255 ASCII bytes + a 4-byte emoji pushes byte 256 inside the emoji;
+        // truncation must back off to byte 255 without panicking.
+        let mut utf8 = "a".repeat(MAX_CALL_TEXT_BYTES - 1);
+        utf8.push('🦀');
+        let capped = bounded_call_text(&utf8);
+        assert_eq!(capped.len(), MAX_CALL_TEXT_BYTES - 1);
+        assert!(capped.is_ascii());
     }
 }

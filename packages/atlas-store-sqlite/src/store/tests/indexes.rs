@@ -158,8 +158,9 @@ fn ordered_edge_export_uses_edge_order_index() {
 
 #[test]
 fn migration_021_adds_hot_path_indexes() {
-    let store = open_in_memory();
-    let indexes = schema_indexes(&store.conn);
+    let conn = open_unmigrated_in_memory();
+    apply_migrations_through(&conn, 21);
+    let indexes = schema_indexes(&conn);
     for expected in [
         "idx_nodes_name_order",
         "idx_nodes_name_nocase",
@@ -181,6 +182,91 @@ fn migration_021_adds_hot_path_indexes() {
             "missing expected index {expected}"
         );
     }
+}
+
+#[test]
+fn migration_027_drops_redundant_indexes_and_preserves_query_plans() {
+    let mut store = open_in_memory();
+    let indexes = schema_indexes(&store.conn);
+    for removed in [
+        "idx_edges_file_path",
+        "idx_edges_source_repo_source",
+        "idx_edges_source_repo_target",
+        "idx_nodes_file_parent",
+        "idx_chunks_node_qn",
+    ] {
+        assert!(
+            !indexes.contains(removed),
+            "index {removed} should be dropped by migration 027"
+        );
+    }
+
+    // Seed enough distinct symbols and run ANALYZE so sqlite_stat1 reflects
+    // real selectivity for (source_repo_id, source_qualified / target_qualified).
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for i in 0..50 {
+        let qn = format!("src/f{i}.rs::fn::f{i}");
+        nodes.push(make_node(
+            NodeKind::Function,
+            &format!("f{i}"),
+            &qn,
+            &format!("src/f{i}.rs"),
+            "rust",
+        ));
+        edges.push(make_edge(
+            EdgeKind::Calls,
+            &qn,
+            &format!("src/f{}.rs::fn::f{}", (i + 1) % 50, (i + 1) % 50),
+            &format!("src/f{i}.rs"),
+        ));
+    }
+    let files: Vec<ParsedFile> = nodes
+        .into_iter()
+        .zip(edges)
+        .map(|(n, e)| ParsedFile {
+            path: n.file_path.clone(),
+            language: Some("rust".to_owned()),
+            hash: "h".to_owned(),
+            size: None,
+            nodes: vec![n],
+            edges: vec![e],
+        })
+        .collect();
+    store
+        .replace_files_transactional_for_repo("repo_a", &files)
+        .unwrap();
+    store.conn.execute_batch("ANALYZE").unwrap();
+
+    let src_plan = explain(
+        &store.conn,
+        "SELECT id FROM edges WHERE source_repo_id = ?1 AND source_qualified = ?2",
+        &[&"repo_a", &"src/f0.rs::fn::f0"],
+    );
+    assert!(
+        src_plan.contains("idx_edges_order"),
+        "expected idx_edges_order for repo+source lookup, got:\n{src_plan}"
+    );
+
+    let tgt_plan = explain(
+        &store.conn,
+        "SELECT id FROM edges WHERE source_repo_id = ?1 AND target_qualified = ?2",
+        &[&"repo_a", &"src/f1.rs::fn::f1"],
+    );
+    assert!(
+        tgt_plan.contains("idx_edges_target_kind"),
+        "expected idx_edges_target_kind for repo+target lookup, got:\n{tgt_plan}"
+    );
+
+    let sibling_plan = explain(
+        &store.conn,
+        "SELECT id FROM nodes WHERE file_path = ?1 AND parent_name = ?2",
+        &[&"src/f0.rs", &"src/f0.rs"],
+    );
+    assert!(
+        sibling_plan.contains("idx_nodes_file_path_order"),
+        "expected idx_nodes_file_path_order for containment siblings, got:\n{sibling_plan}"
+    );
 }
 
 #[test]

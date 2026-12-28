@@ -12,10 +12,10 @@ use atlas_core::{Edge, EdgeKind, Node};
 use rusqlite::params;
 
 use super::Store;
-use super::helpers::{row_to_edge_at, row_to_node_at};
+use super::helpers::{row_to_edge_hydrated_at, row_to_node_hydrated_at};
 
 /// Number of projected node columns in a trace row.
-const NODE_COLUMNS: usize = 15;
+const NODE_COLUMNS: usize = 16;
 
 /// Edge direction followed while tracing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,9 +441,9 @@ impl Store {
         let sql = format!(
             "SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path, n.line_start, n.line_end,
                     n.language, n.parent_name, n.params, n.return_type, n.modifiers, n.is_test,
-                    n.file_hash, n.extra_json,
+                    n.file_hash, n.extra_json, n.source_repo_id,
                     e.id, e.kind, e.source_qualified, e.target_qualified, e.file_path, e.line,
-                    e.confidence, e.confidence_tier, e.extra_json
+                    e.confidence, e.confidence_tier, e.extra_json, e.source_repo_id
              FROM edges e
              JOIN nodes n ON {join}
              WHERE {filter}
@@ -453,10 +453,15 @@ impl Store {
              LIMIT ?2"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![qn, limit as i64], |row| {
-            Ok((row_to_node_at(row, 0)?, row_to_edge_at(row, NODE_COLUMNS)?))
-        })?;
-        Ok(rows.filter_map(|row| row.ok()).collect())
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt.query_map(params![qn, limit as i64], |row| {
+                Ok((
+                    row_to_node_hydrated_at(row, 0, repo_map)?,
+                    row_to_edge_hydrated_at(row, NODE_COLUMNS, repo_map)?,
+                ))
+            })?;
+            Ok(rows.filter_map(|row| row.ok()).collect())
+        })
     }
 }
 

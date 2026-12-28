@@ -16,11 +16,6 @@ pub(crate) fn refresh_owner_graphs(
     let existing_paths = store
         .file_paths_with_prefix_for_repo(source_repo_id, SYNTHETIC_GRAPH_PREFIX)
         .context("cannot list synthetic owner graph files")?;
-    for path in existing_paths {
-        store
-            .delete_file_graph_for_repo(source_repo_id, &path)
-            .with_context(|| format!("cannot delete synthetic graph for {path}"))?;
-    }
 
     let package_files: Vec<(ParsedFile, PackageOwner)> = owners
         .all()
@@ -45,6 +40,41 @@ pub(crate) fn refresh_owner_graphs(
         .map(|(parsed_file, _)| parsed_file.clone())
         .collect();
     parsed_files.extend(workspace_files);
+
+    // Fast path: when every existing synthetic file path and manifest hash
+    // matches the desired set, skip deleting and rewriting synthetic slices.
+    if existing_paths.len() == parsed_files.len() {
+        let mut desired: Vec<(&str, &str)> = parsed_files
+            .iter()
+            .map(|pf| (pf.path.as_str(), pf.hash.as_str()))
+            .collect();
+        desired.sort_unstable();
+        let mut all_match = true;
+        for (existing_path, (desired_path, desired_hash)) in
+            existing_paths.iter().zip(desired.iter())
+        {
+            if existing_path.as_str() != *desired_path {
+                all_match = false;
+                break;
+            }
+            match store.file_hash_for_repo(source_repo_id, existing_path)? {
+                Some(stored_hash) if stored_hash == *desired_hash => {}
+                _ => {
+                    all_match = false;
+                    break;
+                }
+            }
+        }
+        if all_match {
+            return Ok(());
+        }
+    }
+
+    for path in existing_paths {
+        store
+            .delete_file_graph_for_repo(source_repo_id, &path)
+            .with_context(|| format!("cannot delete synthetic graph for {path}"))?;
+    }
 
     if !parsed_files.is_empty() {
         store

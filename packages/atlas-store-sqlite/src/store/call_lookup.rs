@@ -197,7 +197,7 @@ impl Store {
                         is_test, file_hash, extra_json
                  FROM nodes
                  WHERE source_repo_id = ?1
-                 ORDER BY file_path, line_start",
+                 ORDER BY file_path, line_start, qualified_name",
             )
             .map_err(db_err)?;
         let rows = stmt
@@ -205,7 +205,8 @@ impl Store {
             .map_err(db_err)?;
         let mut by_file: HashMap<String, Vec<Node>> = HashMap::new();
         for row in rows {
-            let node = row.map_err(db_err)?;
+            let mut node = row.map_err(db_err)?;
+            self.hydrate_node_provenance(&mut node, source_repo_id);
             by_file
                 .entry(node.file_path.clone())
                 .or_default()
@@ -234,7 +235,8 @@ impl Store {
             .map_err(db_err)?;
         let mut by_file: HashMap<String, Vec<Edge>> = HashMap::new();
         for row in rows {
-            let edge = row.map_err(db_err)?;
+            let mut edge = row.map_err(db_err)?;
+            self.hydrate_edge_provenance(&mut edge, source_repo_id);
             by_file
                 .entry(edge.file_path.clone())
                 .or_default()
@@ -267,7 +269,8 @@ impl Store {
             .map_err(db_err)?;
         let mut by_file: HashMap<String, Vec<Node>> = HashMap::new();
         for row in rows {
-            let node = row.map_err(db_err)?;
+            let mut node = row.map_err(db_err)?;
+            self.hydrate_node_provenance(&mut node, source_repo_id);
             by_file
                 .entry(node.file_path.clone())
                 .or_default()

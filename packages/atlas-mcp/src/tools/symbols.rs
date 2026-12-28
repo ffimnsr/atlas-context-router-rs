@@ -49,10 +49,7 @@ struct ListedSymbol<'a> {
 }
 
 fn node_repo_id(node: &atlas_core::Node) -> Option<&str> {
-    node.extra_json
-        .as_object()
-        .and_then(|extra| extra.get("repo_id"))
-        .and_then(serde_json::Value::as_str)
+    node.repo_id()
 }
 
 fn listed_symbol(node: &atlas_core::Node) -> ListedSymbol<'_> {

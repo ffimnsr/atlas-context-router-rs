@@ -17,11 +17,13 @@ use atlas_core::{Edge, EdgeKind, Node, NodeKind};
 use atlas_store_sqlite::Store;
 use camino::Utf8Path;
 
-use crate::import_files::{ResolverConfig, resolve_import_files};
+use crate::import_files::{
+    ResolverConfig, load_resolver_config_for_languages, resolve_import_files,
+};
 use crate::package_resolution::{ImportBinding, collect_import_bindings};
+use crate::post_process_snapshot::RepoNodeSnapshot;
 
 const TIER: &str = "type_reference";
-const PAGE: usize = 500;
 
 /// Summary of the reference pass for build/update reporting.
 #[derive(Debug, Default, Clone, Copy)]
@@ -59,59 +61,254 @@ impl TypeIndex {
     }
 }
 
+fn is_reference_type_node(node: &Node) -> bool {
+    matches!(
+        node.kind,
+        NodeKind::Class | NodeKind::Interface | NodeKind::Struct | NodeKind::Trait | NodeKind::Enum
+    ) || (node.kind == NodeKind::Variable && node.qualified_name.contains("::type::"))
+}
+
+/// True when any node in `nodes` carries capitalized type identifiers that can
+/// emit `type_reference` edges.
+pub(crate) fn has_reference_sources(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| {
+        reference_sources(node)
+            .into_iter()
+            .any(|(_, text)| !type_identifiers(&text).is_empty())
+    })
+}
+
 /// Emit or remove reference edges for the whole repo.
+#[allow(dead_code)]
 pub(crate) fn apply_reference_edges(
     store: &mut Store,
     repo_root: &Utf8Path,
     source_repo_id: &str,
     enabled: bool,
 ) -> Result<ReferenceSummary> {
-    store.delete_edges_by_tier_prefix_for_repo(source_repo_id, TIER)?;
     if !enabled {
+        store.delete_edges_by_tier_prefix_for_repo(source_repo_id, TIER)?;
         return Ok(ReferenceSummary::default());
     }
-    let config = crate::import_files::load_resolver_config(repo_root);
+    let snapshot = RepoNodeSnapshot::load(store, repo_root, source_repo_id)?;
+    let (summary, _) = apply_reference_edges_with_snapshot(
+        store,
+        repo_root,
+        source_repo_id,
+        enabled,
+        &snapshot,
+        None,
+    )?;
+    Ok(summary)
+}
+
+/// Emit or remove reference edges using a preloaded [`RepoNodeSnapshot`].
+///
+/// When `scope_files` is `Some`, only those files are refreshed.
+pub(crate) fn apply_reference_edges_with_snapshot(
+    store: &mut Store,
+    repo_root: &Utf8Path,
+    source_repo_id: &str,
+    enabled: bool,
+    snapshot: &RepoNodeSnapshot,
+    scope_files: Option<&[String]>,
+) -> Result<(ReferenceSummary, Vec<String>)> {
+    let target_paths: &[String] = match scope_files {
+        Some(files) => {
+            store.delete_edges_by_tier_prefix_for_files(source_repo_id, TIER, files)?;
+            files
+        }
+        None => {
+            store.delete_edges_by_tier_prefix_for_repo(source_repo_id, TIER)?;
+            &snapshot.paths
+        }
+    };
+    if !enabled {
+        return Ok((ReferenceSummary::default(), Vec::new()));
+    }
+    let config = &snapshot.resolver_config;
     let mut index = TypeIndex::default();
-    for node in type_nodes(store, source_repo_id)? {
-        index.add(&node);
+    for (file_path, nodes) in &snapshot.nodes_by_file {
+        if file_path.starts_with(".atlas/synthetic/") {
+            continue;
+        }
+        for node in nodes {
+            if is_reference_type_node(node) {
+                index.add(node);
+            }
+        }
     }
     if index.by_file.is_empty() {
-        return Ok(ReferenceSummary::default());
+        return Ok((ReferenceSummary::default(), Vec::new()));
     }
 
     let mut summary = ReferenceSummary::default();
-    for path in store.file_paths_with_prefix_for_repo(source_repo_id, "")? {
-        let nodes = store.nodes_by_file_for_repo(source_repo_id, &path)?;
+    let mut rewritten_files = Vec::new();
+    for path in target_paths {
+        let nodes = snapshot.nodes_for_file(path);
         if nodes.is_empty() {
             continue;
         }
-        let additions = file_reference_edges(&path, &nodes, &index, &config, repo_root);
+        let additions = file_reference_edges(path, nodes, &index, config, repo_root);
         summary.unresolved += additions.unresolved;
         if additions.edges.is_empty() {
             continue;
         }
-        let mut edges = store.edges_by_file_for_repo(source_repo_id, &path)?;
-        let mut existing: HashSet<(String, String)> = edges
-            .iter()
-            .filter(|edge| edge.kind == EdgeKind::Calls)
-            .map(|edge| (edge.source_qn.clone(), edge.target_qn.clone()))
-            .collect();
-        let mut changed = false;
-        let mut emitted = 0usize;
-        for edge in additions.edges {
-            if existing.insert((edge.source_qn.clone(), edge.target_qn.clone())) {
-                edges.push(edge);
-                changed = true;
-                emitted += 1;
-            }
-        }
-        if changed {
-            store.rewrite_file_edges_for_repo(source_repo_id, &path, &edges)?;
+        let added =
+            persist_reference_additions_count(store, source_repo_id, path, additions.edges)?;
+        if added > 0 {
             summary.files += 1;
-            summary.edges += emitted;
+            summary.edges += added;
+            rewritten_files.push(path.clone());
         }
     }
-    Ok(summary)
+    Ok((summary, rewritten_files))
+}
+
+/// Fast scoped refresh for incremental updates when no repo type inventory
+/// changed: loads only `files` and their directly imported target files instead
+/// of scanning every node in the repository.
+pub(crate) fn apply_reference_edges_for_files(
+    store: &mut Store,
+    repo_root: &Utf8Path,
+    source_repo_id: &str,
+    enabled: bool,
+    files: &[String],
+) -> Result<(ReferenceSummary, Vec<String>)> {
+    if files.is_empty() {
+        return Ok((ReferenceSummary::default(), Vec::new()));
+    }
+    store.delete_edges_by_tier_prefix_for_files(source_repo_id, TIER, files)?;
+    if !enabled {
+        return Ok((ReferenceSummary::default(), Vec::new()));
+    }
+
+    let mut loaded_nodes: HashMap<String, Vec<Node>> = HashMap::with_capacity(files.len());
+    let mut need_ts = false;
+    let mut need_go = false;
+    let mut need_java = false;
+    for path in files {
+        let nodes = store.nodes_by_file_for_repo(source_repo_id, path)?;
+        if let Some(lang) = nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::File)
+            .or_else(|| nodes.first())
+            .map(|node| node.language.as_str())
+        {
+            match lang {
+                "javascript" | "typescript" | "tsx" => need_ts = true,
+                "go" => need_go = true,
+                "java" => need_java = true,
+                _ => {}
+            }
+        }
+        loaded_nodes.insert(path.clone(), nodes);
+    }
+
+    let config = load_resolver_config_for_languages(repo_root, need_ts, need_go, need_java);
+    let mut imported_files: HashSet<String> = HashSet::new();
+    for path in files {
+        let Some(nodes) = loaded_nodes.get(path) else {
+            continue;
+        };
+        let language = nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::File)
+            .or_else(|| nodes.first())
+            .map(|node| node.language.as_str())
+            .unwrap_or("");
+        if language.is_empty() {
+            continue;
+        }
+        for binding in collect_import_bindings(nodes) {
+            if binding.reexport {
+                continue;
+            }
+            if let Some(targets) =
+                resolve_import_files(&config, repo_root, path, language, &binding)
+            {
+                for target in targets {
+                    if !loaded_nodes.contains_key(&target) {
+                        imported_files.insert(target);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut index = TypeIndex::default();
+    for (file_path, nodes) in &loaded_nodes {
+        if file_path.starts_with(".atlas/synthetic/") {
+            continue;
+        }
+        for node in nodes {
+            if is_reference_type_node(node) {
+                index.add(node);
+            }
+        }
+    }
+    for target in imported_files {
+        if target.starts_with(".atlas/synthetic/") {
+            continue;
+        }
+        for node in store.nodes_by_file_for_repo(source_repo_id, &target)? {
+            if is_reference_type_node(&node) {
+                index.add(&node);
+            }
+        }
+    }
+    if index.by_file.is_empty() {
+        return Ok((ReferenceSummary::default(), Vec::new()));
+    }
+
+    let mut summary = ReferenceSummary::default();
+    let mut rewritten_files = Vec::new();
+    for path in files {
+        let Some(nodes) = loaded_nodes.get(path) else {
+            continue;
+        };
+        if nodes.is_empty() {
+            continue;
+        }
+        let additions = file_reference_edges(path, nodes, &index, &config, repo_root);
+        summary.unresolved += additions.unresolved;
+        if additions.edges.is_empty() {
+            continue;
+        }
+        let added =
+            persist_reference_additions_count(store, source_repo_id, path, additions.edges)?;
+        if added > 0 {
+            summary.files += 1;
+            summary.edges += added;
+            rewritten_files.push(path.clone());
+        }
+    }
+    Ok((summary, rewritten_files))
+}
+
+fn persist_reference_additions_count(
+    store: &mut Store,
+    source_repo_id: &str,
+    path: &str,
+    additions: Vec<Edge>,
+) -> Result<usize> {
+    let mut edges = store.edges_by_file_for_repo(source_repo_id, path)?;
+    let mut existing: HashSet<(String, String)> = edges
+        .iter()
+        .filter(|edge| edge.kind == EdgeKind::Calls)
+        .map(|edge| (edge.source_qn.clone(), edge.target_qn.clone()))
+        .collect();
+    let mut emitted = 0usize;
+    for edge in additions {
+        if existing.insert((edge.source_qn.clone(), edge.target_qn.clone())) {
+            edges.push(edge);
+            emitted += 1;
+        }
+    }
+    if emitted > 0 {
+        store.rewrite_file_edges_for_repo(source_repo_id, path, &edges)?;
+    }
+    Ok(emitted)
 }
 
 struct FileAdditions {
@@ -289,36 +486,6 @@ fn reference_edge(source_qn: &str, target_qn: &str, path: &str, line: u32) -> Ed
         extra_json: serde_json::json!({ "reference": "type" }),
         repo_provenance: None,
     }
-}
-
-fn type_nodes(store: &Store, source_repo_id: &str) -> Result<Vec<Node>> {
-    let mut nodes = Vec::new();
-    for kind in ["class", "interface", "struct", "trait", "enum", "variable"] {
-        let filter = atlas_store_sqlite::NodeListFilter {
-            kind: Some(kind),
-            language: None,
-            subpath: None,
-            repo_id: Some(source_repo_id),
-            exact_dir: None,
-            exclude_subpaths: &[],
-            include_synthetic: false,
-        };
-        let mut offset = 0usize;
-        loop {
-            let page = store.list_nodes(&filter, PAGE, offset)?;
-            for node in &page.nodes {
-                let is_type = kind != "variable" || node.qualified_name.contains("::type::");
-                if is_type {
-                    nodes.push(node.clone());
-                }
-            }
-            match page.next_offset() {
-                Some(next) => offset = next,
-                None => break,
-            }
-        }
-    }
-    Ok(nodes)
 }
 
 fn qn_tail(qualified_name: &str) -> Option<&str> {

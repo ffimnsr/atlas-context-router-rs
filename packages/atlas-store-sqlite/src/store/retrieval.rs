@@ -9,7 +9,7 @@ use rusqlite::params;
 
 use super::{
     Store,
-    helpers::{repeat_placeholders, row_to_node},
+    helpers::{repeat_placeholders, row_to_node_hydrated_at},
 };
 
 /// Directory/repo scope applied to vector search before cosine scoring.
@@ -804,18 +804,19 @@ impl Store {
         let sql = format!(
             "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                     language, parent_name, params, return_type, modifiers,
-                    is_test, file_hash, extra_json
+                    is_test, file_hash, extra_json, source_repo_id
              FROM nodes WHERE qualified_name IN ({ph})"
         );
         let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
-        let rows = stmt
-            .query_map(
-                rusqlite::params_from_iter(qualified_names.iter()),
-                row_to_node,
-            )
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(qualified_names.iter()), |row| {
+                    row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 }

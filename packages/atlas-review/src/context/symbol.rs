@@ -1,10 +1,7 @@
 use super::*;
 
 fn node_repo_id(node: &atlas_core::model::Node) -> Option<&str> {
-    node.extra_json
-        .as_object()
-        .and_then(|extra| extra.get("repo_id"))
-        .and_then(|value| value.as_str())
+    node.repo_id()
 }
 
 fn keep_repo_local_neighbor(

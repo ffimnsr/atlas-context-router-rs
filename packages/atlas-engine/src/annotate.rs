@@ -41,25 +41,15 @@ pub(crate) fn annotate_parsed_file_repo(
         .with_repo_fingerprint(stable_repo_fingerprint(Utf8Path::new(repo_root), None))
         .with_repo_root(repo_root.to_owned());
 
-    // The same provenance payload is attached to every node and edge, so
-    // serialize it once per file instead of once per entity on this hot path.
-    let repo_id_json = Value::String(repo_id.to_owned());
-    let repo_root_json = Value::String(repo_root.to_owned());
-    let provenance_json = serde_json::to_value(&repo_provenance).unwrap_or(Value::Null);
-
+    // Keep repo provenance on the typed entity fields without duplicating
+    // `repo_id`/`repo_root`/`repo_provenance` JSON inside every row's
+    // `extra_json`; SQLite persists `source_repo_id` per row and hydrates
+    // `repo_provenance` from the cached `repos` map on read.
     for node in &mut parsed_file.nodes {
-        let extra = ensure_object_mut(&mut node.extra_json);
-        extra.insert("repo_id".to_owned(), repo_id_json.clone());
-        extra.insert("repo_root".to_owned(), repo_root_json.clone());
-        extra.insert("repo_provenance".to_owned(), provenance_json.clone());
         node.repo_provenance = Some(repo_provenance.clone());
     }
 
     for edge in &mut parsed_file.edges {
-        let extra = ensure_object_mut(&mut edge.extra_json);
-        extra.insert("repo_id".to_owned(), repo_id_json.clone());
-        extra.insert("repo_root".to_owned(), repo_root_json.clone());
-        extra.insert("repo_provenance".to_owned(), provenance_json.clone());
         edge.repo_provenance = Some(repo_provenance.clone());
     }
 }
@@ -184,22 +174,21 @@ mod tests {
             Some("repo::repo_a::src/lib.rs")
         );
         assert_eq!(node.extra_json.get("keep"), Some(&serde_json::json!(true)));
-        assert_eq!(
-            node.extra_json.get("repo_id"),
-            Some(&serde_json::json!("repo_a"))
-        );
-        assert_eq!(
-            node.extra_json.get("repo_root"),
-            Some(&serde_json::json!(repo_root))
-        );
-        assert!(node.extra_json.get("repo_provenance").is_some());
-        assert!(node.repo_provenance.is_some());
+        assert!(node.extra_json.get("repo_id").is_none());
+        assert!(node.extra_json.get("repo_root").is_none());
+        assert!(node.extra_json.get("repo_provenance").is_none());
+        let node_prov = node.repo_provenance.as_ref().expect("node provenance");
+        assert_eq!(node_prov.repo_id, "repo_a");
+        assert_eq!(node_prov.repo_root.as_deref(), Some(repo_root));
 
         let edge = &parsed_file.edges[0];
         assert_eq!(edge.source_qn, "repo::repo_a::src/lib.rs");
         assert_eq!(edge.target_qn, "repo::repo_a::src/lib.rs::fn::run");
-        assert!(edge.extra_json.get("repo_provenance").is_some());
-        assert!(edge.repo_provenance.is_some());
+        assert!(edge.extra_json.get("repo_provenance").is_none());
+        assert_eq!(
+            edge.repo_provenance.as_ref().map(|p| p.repo_id.as_str()),
+            Some("repo_a")
+        );
 
         // Re-running must not double-prefix namespaced identifiers.
         annotate_parsed_file_repo(&mut parsed_file, "repo_a", repo_root, true);

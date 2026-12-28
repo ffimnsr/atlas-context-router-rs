@@ -41,6 +41,120 @@ impl CoverageSummary {
     }
 }
 
+/// Build a [`CoverageSummary`] directly from a single-pass
+/// [`atlas_repo::TrackedCoverageScan`] without re-running `git ls-files`.
+pub fn coverage_from_scan(
+    scan: atlas_repo::TrackedCoverageScan,
+    store: &Store,
+    source_repo_id: &str,
+) -> CoverageSummary {
+    let files_represented = store
+        .file_count_for_repo(source_repo_id)
+        .unwrap_or_default();
+    CoverageSummary {
+        files_scanned: scan.files_scanned,
+        files_represented,
+        unclassified_top_extensions: scan.unclassified_top_extensions,
+    }
+}
+
+/// Stable cache key combining parser fingerprint and extension-to-language
+/// aliases so any parser-support change invalidates cached coverage counts.
+pub(crate) fn coverage_cache_key(
+    parser_fingerprint: &str,
+    extension_language: &BTreeMap<String, String>,
+) -> String {
+    if extension_language.is_empty() {
+        return parser_fingerprint.to_owned();
+    }
+    let mut key = String::from(parser_fingerprint);
+    for (ext, lang) in extension_language {
+        key.push('|');
+        key.push_str(ext);
+        key.push('=');
+        key.push_str(lang);
+    }
+    key
+}
+
+/// Persist tracked-file coverage counts so subsequent no-op or modify-only
+/// updates skip full-worktree rescans.
+pub(crate) fn persist_coverage_cache(
+    store: &Store,
+    source_repo_id: &str,
+    cache_key: &str,
+    coverage: &CoverageSummary,
+) {
+    if let Err(error) = store.set_cached_coverage_scan(
+        source_repo_id,
+        cache_key,
+        coverage.files_scanned,
+        &coverage.unclassified_top_extensions,
+    ) {
+        tracing::warn!("cannot persist coverage scan cache: {error:#}");
+    }
+}
+
+/// Load cached tracked-file coverage paired with live `files_represented` count
+/// when the cache key matches.
+pub(crate) fn load_cached_coverage(
+    store: &Store,
+    source_repo_id: &str,
+    expected_cache_key: &str,
+) -> Option<CoverageSummary> {
+    let (stored_key, files_scanned, unclassified_top_extensions) =
+        store.cached_coverage_scan(source_repo_id).ok().flatten()?;
+    if stored_key != expected_cache_key {
+        return None;
+    }
+    let files_represented = store
+        .file_count_for_repo(source_repo_id)
+        .unwrap_or_default();
+    Some(CoverageSummary {
+        files_scanned,
+        files_represented,
+        unclassified_top_extensions,
+    })
+}
+
+/// Resolve coverage for an incremental update: reuse the cached scan when
+/// `allow_cache` is true (no-op or modify-only update) and the cache key
+/// matches; otherwise measure with the supplied `registry` (or build one lazily
+/// when `registry` is `None`) and refresh the cache when `!dry_run`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_update_coverage(
+    repo_root: &Utf8Path,
+    store: &Store,
+    source_repo_id: &str,
+    cache_key: &str,
+    allow_cache: bool,
+    dry_run: bool,
+    registry: Option<&ParserRegistry>,
+    external_parsers: &[ExternalParserConfig],
+    extension_language: &BTreeMap<String, String>,
+) -> CoverageSummary {
+    if allow_cache && let Some(cached) = load_cached_coverage(store, source_repo_id, cache_key) {
+        return cached;
+    }
+    let measured = match registry {
+        Some(active) => {
+            measure_coverage(repo_root, active, store, source_repo_id).unwrap_or_default()
+        }
+        None => measure_repo_coverage(
+            repo_root,
+            store,
+            source_repo_id,
+            external_parsers,
+            extension_language,
+        )
+        .unwrap_or_default(),
+    };
+    if !dry_run {
+        persist_coverage_cache(store, source_repo_id, cache_key, &measured);
+    }
+    measured
+}
+
 /// Measure coverage with an already-configured registry.
 pub fn measure_coverage(
     repo_root: &Utf8Path,
@@ -66,8 +180,7 @@ pub fn measure_coverage(
         .sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
     unclassified_top_extensions.truncate(TOP_EXTENSIONS);
     let files_represented = store
-        .file_hashes_for_repo(source_repo_id)
-        .map(|hashes| hashes.len())
+        .file_count_for_repo(source_repo_id)
         .unwrap_or_default();
     Ok(CoverageSummary {
         files_scanned: files.len(),

@@ -90,10 +90,7 @@ pub(super) fn change_source_json(resolved: &ResolvedChangeSource) -> Value {
 }
 
 pub(super) fn node_repo_id(node: &atlas_core::Node) -> Option<&str> {
-    node.extra_json
-        .as_object()
-        .and_then(|extra| extra.get("repo_id"))
-        .and_then(|value| value.as_str())
+    node.repo_id()
 }
 
 pub(super) fn changed_repo_summary_json(

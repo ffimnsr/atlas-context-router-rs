@@ -33,13 +33,34 @@ struct TsPathAlias {
 }
 
 pub(crate) fn load_resolver_config(repo_root: &Utf8Path) -> ResolverConfig {
+    load_resolver_config_for_languages(repo_root, true, true, true)
+}
+
+pub(crate) fn load_resolver_config_for_languages(
+    repo_root: &Utf8Path,
+    need_ts: bool,
+    need_go: bool,
+    need_java: bool,
+) -> ResolverConfig {
     let reachability = crate::Config::load(&crate::paths::atlas_dir(repo_root.as_str()))
         .map(|config| config.reachability)
         .unwrap_or_default();
     ResolverConfig {
-        tsconfigs: load_tsconfigs(repo_root),
-        go_module: load_go_module(repo_root),
-        java_files: collect_java_files(repo_root),
+        tsconfigs: if need_ts {
+            load_tsconfigs(repo_root)
+        } else {
+            Vec::new()
+        },
+        go_module: if need_go {
+            load_go_module(repo_root)
+        } else {
+            None
+        },
+        java_files: if need_java {
+            collect_java_files(repo_root)
+        } else {
+            Vec::new()
+        },
         reachability,
     }
 }

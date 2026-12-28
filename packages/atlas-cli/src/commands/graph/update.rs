@@ -1,14 +1,16 @@
 use crate::cli::{Cli, Command};
 use anyhow::{Context, Result};
 use atlas_adapters::{AdapterHooks, CliAdapter};
-use atlas_engine::{BuildOptions, UpdateOptions, UpdateTarget, build_graph, update_graph};
+use atlas_engine::{
+    BuildOptions, UpdateOptions, UpdateTarget, build_graph_with_store, update_graph_with_store,
+};
 use atlas_repo::{changed_files, hash_file, stable_repo_id};
 use atlas_store_sqlite::{BuildFinishStats, Store};
 use camino::Utf8Path;
 
 use super::super::{db_path, print_json, resolve_repo};
 use super::build::{
-    graph_recovery_mode, persist_build_recovery_metadata, rebuild_result_label,
+    graph_recovery_mode, persist_build_recovery_metadata_with_store, rebuild_result_label,
     rebuild_strategy_label,
 };
 use super::print_summary_value;
@@ -307,10 +309,13 @@ pub fn run_update(cli: &Cli) -> Result<()> {
         };
 
         let source_repo_id = stable_repo_id(repo_root_path.as_path());
-        let recovery =
-            Store::prepare_graph_store_rebuild(&db_path, graph_recovery_mode(dry_run), !dry_run);
-        let recovery = match recovery {
-            Ok(recovery) => recovery,
+        let prepared = Store::prepare_graph_store_rebuild_with_store(
+            &db_path,
+            graph_recovery_mode(dry_run),
+            !dry_run,
+        );
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
             Err(error) => {
                 if cli.json {
                     print_json(
@@ -334,18 +339,26 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                 anyhow::bail!(error);
             }
         };
+        let recovery = prepared.recovery;
+        let verified_in_command = prepared.verified_in_command;
         let full_rebuild = recovery.full_rebuild_required;
+        let mut store = match prepared.store {
+            Some(store) => store,
+            None => Store::open(&db_path)
+                .with_context(|| format!("cannot open database at {db_path}"))?,
+        };
 
-        if !dry_run && let Ok(store) = Store::open(&db_path) {
+        if !dry_run {
             let _ = store.begin_build_for_repo(&source_repo_id, repo_root_path.as_str());
         }
 
         let invalidation_target = target.clone();
         let progress = super::GraphBuildProgress::new(!cli.json);
         let update_result = if full_rebuild {
-            build_graph(
+            build_graph_with_store(
                 repo_root_path.as_path(),
                 &db_path,
+                &mut store,
                 &BuildOptions {
                     fail_fast,
                     dry_run,
@@ -358,6 +371,7 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                     backup: super::backup_policy(&config, no_backup),
                     progress: Some(progress.callback()),
                 },
+                verified_in_command,
             )
             .map(|summary| atlas_engine::UpdateSummary {
                 deleted: 0,
@@ -384,9 +398,10 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                 elapsed_ms: summary.elapsed_ms,
             })
         } else {
-            update_graph(
+            update_graph_with_store(
                 repo_root_path.as_path(),
                 &db_path,
+                &mut store,
                 &UpdateOptions {
                     fail_fast,
                     dry_run,
@@ -400,11 +415,12 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                     backup: super::backup_policy(&config, no_backup),
                     progress: Some(progress.callback()),
                 },
+                verified_in_command,
             )
         };
         progress.finish();
 
-        if !dry_run && let Ok(store) = Store::open(&db_path) {
+        if !dry_run {
             match &update_result {
                 Ok(s) => {
                     let _ = store.finish_build_for_repo(
@@ -427,8 +443,8 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                             budget_stop_reason: s.budget_counters.budget_stop_reason.clone(),
                         },
                     );
-                    persist_build_recovery_metadata(
-                        &db_path,
+                    persist_build_recovery_metadata_with_store(
+                        &store,
                         &source_repo_id,
                         repo_root_path.as_str(),
                         Some(&recovery),
@@ -440,8 +456,8 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                         repo_root_path.as_str(),
                         &e.to_string(),
                     );
-                    persist_build_recovery_metadata(
-                        &db_path,
+                    persist_build_recovery_metadata_with_store(
+                        &store,
                         &source_repo_id,
                         repo_root_path.as_str(),
                         Some(&recovery),
@@ -449,6 +465,7 @@ pub fn run_update(cli: &Cli) -> Result<()> {
                 }
             }
         }
+        drop(store);
 
         let summary = match update_result {
             Ok(summary) => summary,
@@ -476,7 +493,14 @@ pub fn run_update(cli: &Cli) -> Result<()> {
             }
         };
 
-        if !dry_run {
+        let has_changes = full_rebuild
+            || summary.parsed > 0
+            || summary.deleted > 0
+            || summary.renamed > 0
+            || summary.skipped_unsupported > 0
+            || summary.parse_errors > 0
+            || matches!(invalidation_target, UpdateTarget::Files(_));
+        if !dry_run && has_changes {
             let _ = invalidate_experience_edges_for_target(
                 repo_root_path.as_path(),
                 &db_path,

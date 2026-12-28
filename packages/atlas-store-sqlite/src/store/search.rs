@@ -8,7 +8,7 @@ use atlas_repo::CanonicalRepoPath;
 
 use super::{
     Store,
-    helpers::{fts5_escape, repeat_placeholders, row_to_edge, row_to_node},
+    helpers::{fts5_escape, repeat_placeholders, row_to_edge_hydrated_at, row_to_node_hydrated_at},
 };
 
 /// Escape a SQLite `LIKE` prefix and append `%`.
@@ -139,7 +139,7 @@ impl Store {
                 "SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path,
                         n.line_start, n.line_end, n.language, n.parent_name,
                         n.params, n.return_type, n.modifiers, n.is_test,
-                        n.file_hash, n.extra_json
+                        n.file_hash, n.extra_json, n.source_repo_id
                  FROM   nodes n
                  WHERE  {where_clause}
                  ORDER  BY n.rowid
@@ -149,17 +149,20 @@ impl Store {
             let params_ref: Vec<&dyn rusqlite::types::ToSql> =
                 params.iter().map(|b| b.as_ref()).collect();
             let mut stmt = self.conn.prepare_cached(&sql).map_err(db_err)?;
-            stmt.query_map(params_ref.as_slice(), |row| {
-                let node = row_to_node(row)?;
-                Ok(ScoredNode::with_ranking_evidence(
-                    node,
-                    1.0,
-                    RankingEvidence::new(RetrievalMode::RegexStructuralScan, 1.0),
-                ))
-            })
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect()
+            self.with_repo_provenance_map(|repo_map| -> Result<Vec<ScoredNode>> {
+                Ok(stmt
+                    .query_map(params_ref.as_slice(), |row| {
+                        let node = row_to_node_hydrated_at(row, 0, repo_map)?;
+                        Ok(ScoredNode::with_ranking_evidence(
+                            node,
+                            1.0,
+                            RankingEvidence::new(RetrievalMode::RegexStructuralScan, 1.0),
+                        ))
+                    })
+                    .map_err(db_err)?
+                    .filter_map(|r| r.ok())
+                    .collect())
+            })?
         } else {
             // FTS5 path: full-text search with BM25 ranking.
             let fts_query = fts5_escape(&query.text);
@@ -216,7 +219,7 @@ impl Store {
                 "SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path,
                         n.line_start, n.line_end, n.language, n.parent_name,
                         n.params, n.return_type, n.modifiers, n.is_test,
-                        n.file_hash, n.extra_json,
+                        n.file_hash, n.extra_json, n.source_repo_id,
                         bm25(nodes_fts) AS score
                  FROM   nodes_fts
                  JOIN   nodes n ON n.id = nodes_fts.rowid
@@ -229,19 +232,22 @@ impl Store {
                 params.iter().map(|b| b.as_ref()).collect();
 
             let mut stmt = self.conn.prepare_cached(&sql).map_err(db_err)?;
-            stmt.query_map(params_ref.as_slice(), |row| {
-                let node = row_to_node(row)?;
-                let score: f64 = row.get(15)?;
-                let score = -score;
-                Ok(ScoredNode::with_ranking_evidence(
-                    node,
-                    score,
-                    RankingEvidence::new(RetrievalMode::Fts5, score).with_raw_score(score),
-                ))
-            })
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect()
+            self.with_repo_provenance_map(|repo_map| -> Result<Vec<ScoredNode>> {
+                Ok(stmt
+                    .query_map(params_ref.as_slice(), |row| {
+                        let node = row_to_node_hydrated_at(row, 0, repo_map)?;
+                        let score: f64 = row.get(16)?;
+                        let score = -score;
+                        Ok(ScoredNode::with_ranking_evidence(
+                            node,
+                            score,
+                            RankingEvidence::new(RetrievalMode::Fts5, score).with_raw_score(score),
+                        ))
+                    })
+                    .map_err(db_err)?
+                    .filter_map(|r| r.ok())
+                    .collect())
+            })?
         };
 
         Ok(results)
@@ -264,7 +270,7 @@ impl Store {
             "SELECT DISTINCT n.id, n.kind, n.name, n.qualified_name, n.file_path,
                     n.line_start, n.line_end, n.language, n.parent_name,
                     n.params, n.return_type, n.modifiers, n.is_test,
-                    n.file_hash, n.extra_json
+                    n.file_hash, n.extra_json, n.source_repo_id
              FROM nodes n
              WHERE n.qualified_name IN (
                  SELECT e.target_qualified FROM edges e WHERE e.source_qualified IN ({ph})
@@ -283,12 +289,16 @@ impl Store {
             .collect();
 
         let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
-        let rows = stmt
-            .query_map(params_vec.as_slice(), row_to_node)
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt
+                .query_map(params_vec.as_slice(), |row| {
+                    row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     /// Bi-directional impact radius seeded from explicit qualified names rather
@@ -355,7 +365,7 @@ impl Store {
         let seed_sql = format!(
             "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                     language, parent_name, params, return_type, modifiers,
-                    is_test, file_hash, extra_json
+                    is_test, file_hash, extra_json, source_repo_id
              FROM nodes WHERE qualified_name IN ({ph})"
         );
         let mut stmt = self.conn.prepare(&seed_sql).map_err(db_err)?;
@@ -363,11 +373,15 @@ impl Store {
             .iter()
             .map(|s| s as &dyn rusqlite::types::ToSql)
             .collect();
-        let changed_nodes: Vec<Node> = stmt
-            .query_map(params_seed.as_slice(), row_to_node)
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
+        let changed_nodes: Vec<Node> = self.with_repo_provenance_map(|repo_map| -> Result<_> {
+            Ok(stmt
+                .query_map(params_seed.as_slice(), |row| {
+                    row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect())
+        })?;
         let changed_node_total = changed_nodes.len();
         let mut changed_nodes = changed_nodes;
         // `max_nodes` is a total traversal budget. When the seed set alone
@@ -461,7 +475,7 @@ impl Store {
             let sql = format!(
                 "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                         language, parent_name, params, return_type, modifiers,
-                        is_test, file_hash, extra_json
+                        is_test, file_hash, extra_json, source_repo_id
                  FROM nodes WHERE qualified_name IN ({iph})"
             );
             let p: Vec<&dyn rusqlite::types::ToSql> = impacted_qns
@@ -469,12 +483,17 @@ impl Store {
                 .map(|s| s as &dyn rusqlite::types::ToSql)
                 .collect();
             let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
-            let mut by_qn: HashMap<String, Node> = stmt
-                .query_map(p.as_slice(), row_to_node)
-                .map_err(db_err)?
-                .filter_map(|r| r.ok())
-                .map(|node| (node.qualified_name.clone(), node))
-                .collect();
+            let mut by_qn: HashMap<String, Node> =
+                self.with_repo_provenance_map(|repo_map| -> Result<_> {
+                    Ok(stmt
+                        .query_map(p.as_slice(), |row| {
+                            row_to_node_hydrated_at(row, 0, repo_map)
+                        })
+                        .map_err(db_err)?
+                        .filter_map(|r| r.ok())
+                        .map(|node| (node.qualified_name.clone(), node))
+                        .collect())
+                })?;
             // `IN (...)` returns rows in storage order. Rebuild the vector in
             // CTE priority order so the downstream budget truncation keeps the
             // highest-value neighbours instead of an arbitrary slice.
@@ -502,7 +521,7 @@ impl Store {
             let eph = repeat_placeholders(all_qns.len());
             let sql = format!(
                 "SELECT id, kind, source_qualified, target_qualified, file_path,
-                        line, confidence, confidence_tier, extra_json
+                        line, confidence, confidence_tier, extra_json, source_repo_id
                  FROM edges
                  WHERE source_qualified IN ({eph}) AND target_qualified IN ({eph})"
             );
@@ -512,10 +531,15 @@ impl Store {
                 .map(|s| s as &dyn rusqlite::types::ToSql)
                 .collect();
             let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
-            stmt.query_map(p.as_slice(), row_to_edge)
-                .map_err(db_err)?
-                .filter_map(|r| r.ok())
-                .collect()
+            self.with_repo_provenance_map(|repo_map| -> Result<Vec<atlas_core::Edge>> {
+                Ok(stmt
+                    .query_map(p.as_slice(), |row| {
+                        row_to_edge_hydrated_at(row, 0, repo_map)
+                    })
+                    .map_err(db_err)?
+                    .filter_map(|r| r.ok())
+                    .collect())
+            })?
         };
 
         let observed_nodes = changed_nodes.len() + impacted_nodes.len();

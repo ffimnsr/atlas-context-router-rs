@@ -48,10 +48,7 @@ fn normalize_explicit_files(
 }
 
 fn node_repo_id(node: &atlas_core::Node) -> Option<&str> {
-    node.extra_json
-        .as_object()
-        .and_then(|extra| extra.get("repo_id"))
-        .and_then(|value| value.as_str())
+    node.repo_id()
 }
 
 fn selected_impact_repos(

@@ -1,7 +1,7 @@
 use crate::cli::{Cli, Command};
 use anyhow::{Context, Result};
 use atlas_adapters::{AdapterHooks, CliAdapter};
-use atlas_engine::{BuildOptions, build_graph};
+use atlas_engine::{BuildOptions, build_graph, build_graph_with_store};
 use atlas_repo::{
     RepoRegistration, RepoRegistry, RepoRelationshipKind, phase1_multi_repo_supported,
     stable_repo_id,
@@ -48,15 +48,13 @@ pub(super) fn rebuild_result_label(
     }
 }
 
-pub(super) fn persist_build_recovery_metadata(
-    db_path: &str,
+pub(super) fn persist_build_recovery_metadata_with_store(
+    store: &Store,
     source_repo_id: &str,
     repo_root: &str,
     recovery: Option<&GraphStoreRecovery>,
 ) {
-    if let Some(recovery) = recovery
-        && let Ok(store) = Store::open(db_path)
-    {
+    if let Some(recovery) = recovery {
         let _ = store.set_build_recovery_metadata_for_repo(
             source_repo_id,
             repo_root,
@@ -139,10 +137,13 @@ pub fn run_build(cli: &Cli) -> Result<()> {
         }
 
         let source_repo_id = stable_repo_id(repo_root_path.as_path());
-        let recovery =
-            Store::prepare_graph_store_rebuild(&db_path, graph_recovery_mode(dry_run), !dry_run);
-        let recovery = match recovery {
-            Ok(recovery) => recovery,
+        let prepared = Store::prepare_graph_store_rebuild_with_store(
+            &db_path,
+            graph_recovery_mode(dry_run),
+            !dry_run,
+        );
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
             Err(error) => {
                 if cli.json {
                     print_json(
@@ -166,15 +167,23 @@ pub fn run_build(cli: &Cli) -> Result<()> {
                 anyhow::bail!(error);
             }
         };
+        let recovery = prepared.recovery;
+        let verified_in_command = prepared.verified_in_command;
+        let mut store = match prepared.store {
+            Some(store) => store,
+            None => Store::open(&db_path)
+                .with_context(|| format!("cannot open database at {db_path}"))?,
+        };
 
-        if !dry_run && let Ok(store) = Store::open(&db_path) {
+        if !dry_run {
             let _ = store.begin_build_for_repo(&source_repo_id, repo_root_path.as_str());
         }
 
         let progress = super::GraphBuildProgress::new(!cli.json);
-        let build_result = build_graph(
+        let build_result = build_graph_with_store(
             repo_root_path.as_path(),
             &db_path,
+            &mut store,
             &BuildOptions {
                 fail_fast,
                 dry_run,
@@ -187,10 +196,11 @@ pub fn run_build(cli: &Cli) -> Result<()> {
                 backup: super::backup_policy(&config, no_backup),
                 progress: Some(progress.callback()),
             },
+            verified_in_command,
         );
         progress.finish();
 
-        if !dry_run && let Ok(store) = Store::open(&db_path) {
+        if !dry_run {
             match &build_result {
                 Ok(s) => {
                     let _ = store.finish_build_for_repo(
@@ -213,8 +223,8 @@ pub fn run_build(cli: &Cli) -> Result<()> {
                             budget_stop_reason: s.budget_counters.budget_stop_reason.clone(),
                         },
                     );
-                    persist_build_recovery_metadata(
-                        &db_path,
+                    persist_build_recovery_metadata_with_store(
+                        &store,
                         &source_repo_id,
                         repo_root_path.as_str(),
                         Some(&recovery),
@@ -226,8 +236,8 @@ pub fn run_build(cli: &Cli) -> Result<()> {
                         repo_root_path.as_str(),
                         &e.to_string(),
                     );
-                    persist_build_recovery_metadata(
-                        &db_path,
+                    persist_build_recovery_metadata_with_store(
+                        &store,
                         &source_repo_id,
                         repo_root_path.as_str(),
                         Some(&recovery),
@@ -235,6 +245,7 @@ pub fn run_build(cli: &Cli) -> Result<()> {
                 }
             }
         }
+        drop(store);
 
         let summary = match build_result {
             Ok(summary) => summary,
@@ -490,6 +501,7 @@ fn run_registered_builds(
     if no_backup {
         eprintln!("Backup skipped (--no-backup)");
     }
+    let mut shared_store = Store::open(db_path).ok();
     for registration in registrations {
         if !registration.root.exists() {
             aggregate.failed_repo_count += 1;
@@ -503,31 +515,36 @@ fn run_registered_builds(
             }));
             continue;
         }
-        if !dry_run && let Ok(store) = Store::open(db_path) {
+        if !dry_run && let Some(store) = shared_store.as_ref() {
             let _ = store.begin_build_for_repo(&registration.repo_id, registration.root.as_str());
         }
         let progress = super::GraphBuildProgress::new(!cli.json);
-        let result = build_graph(
-            registration.root.as_path(),
-            db_path,
-            &BuildOptions {
-                fail_fast,
-                dry_run,
-                batch_size: config.parse_batch_size(),
-                budget: build_budget,
-                source_repo_id: Some(registration.repo_id.clone()),
-                namespace_qualified_names: registration.relationship.kind
-                    != RepoRelationshipKind::Root,
-                external_parsers: config.parsers.external.clone(),
-                extension_language: config.parsers.extension_language.clone(),
-                backup: super::backup_policy(config, no_backup),
-                progress: Some(progress.callback()),
-            },
-        );
+        let build_opts = BuildOptions {
+            fail_fast,
+            dry_run,
+            batch_size: config.parse_batch_size(),
+            budget: build_budget,
+            source_repo_id: Some(registration.repo_id.clone()),
+            namespace_qualified_names: registration.relationship.kind != RepoRelationshipKind::Root,
+            external_parsers: config.parsers.external.clone(),
+            extension_language: config.parsers.extension_language.clone(),
+            backup: super::backup_policy(config, no_backup),
+            progress: Some(progress.callback()),
+        };
+        let result = match shared_store.as_mut() {
+            Some(store) => build_graph_with_store(
+                registration.root.as_path(),
+                db_path,
+                store,
+                &build_opts,
+                false,
+            ),
+            None => build_graph(registration.root.as_path(), db_path, &build_opts),
+        };
         progress.finish();
         match result {
             Ok(summary) => {
-                if !dry_run && let Ok(store) = Store::open(db_path) {
+                if !dry_run && let Some(store) = shared_store.as_ref() {
                     let _ = store.finish_build_for_repo(
                         &registration.repo_id,
                         registration.root.as_str(),
@@ -579,7 +596,7 @@ fn run_registered_builds(
             }
             Err(error) => {
                 aggregate.failed_repo_count += 1;
-                if !dry_run && let Ok(store) = Store::open(db_path) {
+                if !dry_run && let Some(store) = shared_store.as_ref() {
                     let _ = store.fail_build_for_repo(
                         &registration.repo_id,
                         registration.root.as_str(),

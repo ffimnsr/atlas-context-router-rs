@@ -18,6 +18,7 @@ mod maintenance;
 mod mutation;
 mod mutation_replace;
 mod postprocess;
+mod provenance_cache;
 mod recovery;
 mod retrieval;
 mod search;
@@ -43,7 +44,9 @@ pub use self::history::{
     StoredNodeHistory, StoredSnapshot, StoredSnapshotFile, StoredSnapshotMembershipBlob,
     database_has_snapshots, prune_history_from_graph_database,
 };
-pub use self::recovery::{GraphRecoveryMode, GraphStoreRecovery, GraphStoreRecoveryError};
+pub use self::recovery::{
+    GraphRecoveryMode, GraphStoreRecovery, GraphStoreRecoveryError, PreparedGraphStore,
+};
 pub use self::retrieval::{DEFAULT_TRIEHI_MIN_CHUNKS, VectorScope};
 pub use self::trace::{
     PathConfidence, TraceDirection, TraceNode, TraceOptions, TracePath, TracePathResult,
@@ -72,6 +75,11 @@ pub struct Store {
     /// rebuilt on the next scoped vector query when the configured threshold
     /// is met.
     trie_cache: std::cell::RefCell<Option<DirectoryTrie>>,
+    /// Lazily populated `source_repo_id -> RepoProvenance` cache used to
+    /// hydrate `Node.repo_provenance` / `Edge.repo_provenance` on read without
+    /// duplicating provenance JSON inside every row's `extra_json`.
+    repo_provenance_cache:
+        std::cell::RefCell<Option<std::collections::HashMap<String, atlas_core::RepoProvenance>>>,
     /// Marker that opts this struct out of `Send` and `Sync``.
     /// Atlas stores are thread-confined; see struct-level doc.
     _thread_bound: std::marker::PhantomData<*const ()>,

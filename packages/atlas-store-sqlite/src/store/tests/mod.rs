@@ -57,6 +57,7 @@ fn open_in_memory() -> Store {
     let mut store = Store {
         conn,
         trie_cache: std::cell::RefCell::new(None),
+        repo_provenance_cache: std::cell::RefCell::new(None),
         _thread_bound: std::marker::PhantomData,
     };
     store.migrate().unwrap();
@@ -201,6 +202,7 @@ fn schema_fixture(version: i32) -> &'static str {
         24 => include_str!("../../migrations/schema_versions/024.sql"),
         25 => include_str!("../../migrations/schema_versions/025.sql"),
         26 => include_str!("../../migrations/schema_versions/026.sql"),
+        27 => include_str!("../../migrations/schema_versions/027.sql"),
         _ => panic!("missing schema fixture for version {version}"),
     }
 }

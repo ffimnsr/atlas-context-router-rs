@@ -48,6 +48,19 @@ pub fn pre_write_backup(
     policy: &BackupPolicy,
     dry_run: bool,
 ) -> Result<Option<BackupInfo>> {
+    pre_write_backup_with_verified_source(store, db_path, policy, dry_run, false)
+}
+
+/// Back up `worldtree.db` before a graph write, reusing an in-command
+/// `PRAGMA quick_check` verification when `source_verified_in_command` is true
+/// so the same command does not scan the whole DB twice.
+pub fn pre_write_backup_with_verified_source(
+    store: &Store,
+    db_path: &str,
+    policy: &BackupPolicy,
+    dry_run: bool,
+    source_verified_in_command: bool,
+) -> Result<Option<BackupInfo>> {
     if dry_run || !policy.enabled {
         return Ok(None);
     }
@@ -61,7 +74,7 @@ pub fn pre_write_backup(
         .to_str()
         .context("backup destination path is not valid UTF-8")?;
     let info = store
-        .backup_to(destination)
+        .backup_to_with_verified_source(destination, source_verified_in_command)
         .with_context(|| format!("cannot back up graph database before write: {destination}"))?;
     if let Err(error) = atlas_store_sqlite::prune_backups(backup_dir.as_std_path(), policy.keep) {
         tracing::warn!(%error, "cannot prune backups after successful backup");

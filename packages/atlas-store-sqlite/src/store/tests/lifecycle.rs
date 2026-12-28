@@ -72,6 +72,7 @@ fn migration_upgrades_every_historical_version_to_latest_schema() {
         let mut store = Store {
             conn,
             trie_cache: std::cell::RefCell::new(None),
+            repo_provenance_cache: std::cell::RefCell::new(None),
             _thread_bound: std::marker::PhantomData,
         };
         store.migrate().unwrap();
@@ -98,6 +99,7 @@ fn migration_016_preserves_rows_and_allows_same_path_across_repos() {
     let mut store = Store {
         conn,
         trie_cache: std::cell::RefCell::new(None),
+        repo_provenance_cache: std::cell::RefCell::new(None),
         _thread_bound: std::marker::PhantomData,
     };
     store.migrate().unwrap();
@@ -144,6 +146,7 @@ fn migration_020_repo_scopes_chunks_and_drops_ambiguous_rows() {
     let mut store = Store {
         conn,
         trie_cache: std::cell::RefCell::new(None),
+        repo_provenance_cache: std::cell::RefCell::new(None),
         _thread_bound: std::marker::PhantomData,
     };
     store.migrate().unwrap();
@@ -283,6 +286,7 @@ fn migration_019_preserves_nodes_and_fts_rows_on_upgrade() {
     let mut store = Store {
         conn,
         trie_cache: std::cell::RefCell::new(None),
+        repo_provenance_cache: std::cell::RefCell::new(None),
         _thread_bound: std::marker::PhantomData,
     };
     let node = make_node(

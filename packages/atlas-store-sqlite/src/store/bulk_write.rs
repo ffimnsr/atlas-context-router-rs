@@ -22,10 +22,10 @@ use super::{
 /// JSON serialization or chunk-text formatting.
 pub struct PreparedFileWrite {
     pub parsed_file: ParsedFile,
-    node_extras: Vec<String>,
+    node_extras: Vec<Option<String>>,
     node_rationales: Vec<Option<String>>,
     node_chunks: Vec<String>,
-    edge_extras: Vec<String>,
+    edge_extras: Vec<Option<String>>,
 }
 
 /// Pre-validate canonical paths and serialize `extra_json`, rationale strings,
@@ -49,7 +49,7 @@ pub fn prepare_file_write(
         node_extras.push(
             prov_ctx
                 .serialize_extra(&n.extra_json, n.repo_provenance.as_ref())?
-                .into_owned(),
+                .map(Cow::into_owned),
         );
         node_rationales.push(node_rationale_text(n));
         node_chunks.push(n.chunk_text());
@@ -60,7 +60,7 @@ pub fn prepare_file_write(
         edge_extras.push(
             prov_ctx
                 .serialize_extra(&e.extra_json, e.repo_provenance.as_ref())?
-                .into_owned(),
+                .map(Cow::into_owned),
         );
     }
 
@@ -162,7 +162,221 @@ fn update_file_meta_in_txn(
     Ok(())
 }
 
+/// Non-unique `files`, `nodes`, and `retrieval_chunks` secondary indexes
+/// deferred during empty-DB fresh bulk builds and recreated immediately after
+/// bulk insert (before post-processing passes query `nodes`).
+const DEFERRED_NODE_FILE_INDEXES: &[(&str, &str)] = &[
+    (
+        "idx_files_indexed_at",
+        "CREATE INDEX IF NOT EXISTS idx_files_indexed_at ON files (indexed_at DESC)",
+    ),
+    (
+        "idx_files_owner_id",
+        "CREATE INDEX IF NOT EXISTS idx_files_owner_id ON files (owner_id)",
+    ),
+    (
+        "idx_files_path",
+        "CREATE INDEX IF NOT EXISTS idx_files_path ON files (path)",
+    ),
+    (
+        "idx_nodes_file_path_nocase",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_file_path_nocase ON nodes (file_path COLLATE NOCASE)",
+    ),
+    (
+        "idx_nodes_file_path_order",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_file_path_order ON nodes (file_path, line_start, qualified_name)",
+    ),
+    (
+        "idx_nodes_kind",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes (kind)",
+    ),
+    (
+        "idx_nodes_language",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_language ON nodes (language)",
+    ),
+    (
+        "idx_nodes_name_nocase",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_name_nocase ON nodes (name COLLATE NOCASE)",
+    ),
+    (
+        "idx_nodes_name_order",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_name_order ON nodes (name, file_path, line_start)",
+    ),
+    (
+        "idx_nodes_qualified_name",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_qualified_name ON nodes (qualified_name)",
+    ),
+    (
+        "idx_nodes_repo_file_path_nocase",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_repo_file_path_nocase ON nodes (source_repo_id, file_path COLLATE NOCASE)",
+    ),
+    (
+        "idx_nodes_repo_file_path_order",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_repo_file_path_order ON nodes (source_repo_id, file_path, line_start, qualified_name)",
+    ),
+    (
+        "idx_chunks_has_embedding",
+        "CREATE INDEX IF NOT EXISTS idx_chunks_has_embedding ON retrieval_chunks (id) WHERE embedding IS NOT NULL",
+    ),
+    (
+        "idx_retrieval_chunks_repo_embedded",
+        "CREATE INDEX IF NOT EXISTS idx_retrieval_chunks_repo_embedded ON retrieval_chunks (source_repo_id) WHERE embedding IS NOT NULL",
+    ),
+    // Needed by `import_edges` (`edges_by_file_for_repo`) on TS/Python/Go repos;
+    // `reconcile_call_targets` never mutates `source_repo_id` or `file_path`, so
+    // keeping it built here incurs zero update churn during call reconciliation.
+    (
+        "idx_edges_source_repo_file_path",
+        "CREATE INDEX IF NOT EXISTS idx_edges_source_repo_file_path ON edges (source_repo_id, file_path)",
+    ),
+];
+
+/// Covering index required by `fold_duplicate_edges_for_repo`, built after
+/// `reconcile_call_targets` finishes updating `edges` in place.
+const DEFERRED_EDGE_ORDER_INDEX: (&str, &str) = (
+    "idx_edges_order",
+    "CREATE INDEX IF NOT EXISTS idx_edges_order ON edges (source_qualified, target_qualified, kind, file_path)",
+);
+
+/// Remaining `edges` secondary indexes created once `fold_duplicate_edges_for_repo`
+/// finishes deleting duplicate rows so they are built once at high B-tree fill
+/// density without per-update/per-delete index churn.
+const DEFERRED_EDGE_TAIL_INDEXES: &[(&str, &str)] = &[
+    (
+        "idx_edges_repo_confidence_tier",
+        "CREATE INDEX IF NOT EXISTS idx_edges_repo_confidence_tier ON edges (source_repo_id, confidence_tier)",
+    ),
+    (
+        "idx_edges_target_kind",
+        "CREATE INDEX IF NOT EXISTS idx_edges_target_kind ON edges (target_qualified, kind)",
+    ),
+];
+
 impl Store {
+    /// Drop non-unique secondary indexes when the graph tables (`files`,
+    /// `nodes`, `edges`, `retrieval_chunks`) are completely empty, returning
+    /// `Ok(true)` if indexes were deferred and must be rebuilt via
+    /// [`Self::finish_deferred_bulk_indexes`] (or the staged node/edge helpers).
+    ///
+    /// Returns `Ok(false)` on multi-repo or non-empty databases so existing
+    /// rows and indexes are untouched.
+    pub fn begin_deferred_bulk_indexes(&mut self) -> Result<bool> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        let has_rows: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM files LIMIT 1)
+                     OR EXISTS(SELECT 1 FROM nodes LIMIT 1)
+                     OR EXISTS(SELECT 1 FROM edges LIMIT 1)
+                     OR EXISTS(SELECT 1 FROM retrieval_chunks LIMIT 1)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if has_rows {
+            return Ok(false);
+        }
+        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
+        let res = (|| -> Result<()> {
+            for (name, _) in DEFERRED_NODE_FILE_INDEXES
+                .iter()
+                .chain(std::iter::once(&DEFERRED_EDGE_ORDER_INDEX))
+                .chain(DEFERRED_EDGE_TAIL_INDEXES.iter())
+            {
+                self.conn
+                    .execute_batch(&format!("DROP INDEX IF EXISTS {name};"))
+                    .map_err(db_err)?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT").map_err(db_err)?;
+                Ok(true)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(err)
+            }
+        }
+    }
+
+    /// Stage 1 after empty-DB bulk insert: rebuild `nodes_fts` (when requested)
+    /// and recreate `files`, `nodes`, and `retrieval_chunks` secondary indexes
+    /// while leaving `edges` secondary indexes deferred until call
+    /// reconciliation and duplicate-edge folding complete.
+    pub fn finish_deferred_node_indexes(&mut self, rebuild_fts: bool) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
+        let res = (|| -> Result<()> {
+            if rebuild_fts {
+                self.conn
+                    .execute("INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')", [])
+                    .map_err(db_err)?;
+            }
+            for (_, create_sql) in DEFERRED_NODE_FILE_INDEXES {
+                self.conn.execute_batch(create_sql).map_err(db_err)?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT").map_err(db_err)?;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(err)
+            }
+        }
+    }
+
+    /// Stage 2 before `fold_duplicate_edges_for_repo`: build `idx_edges_order`
+    /// once call reconciliation and derived-edge passes finish mutating `edges`.
+    pub fn create_deferred_edge_order_index(&mut self) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        self.conn
+            .execute_batch(DEFERRED_EDGE_ORDER_INDEX.1)
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Stage 3 after `fold_duplicate_edges_for_repo`: build remaining `edges`
+    /// secondary indexes (plus `idx_edges_order` if not yet created) and run
+    /// `ANALYZE` so `sqlite_stat1` guides post-build query plans.
+    pub fn finish_deferred_edge_indexes(&mut self) -> Result<()> {
+        let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
+        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
+        let res = (|| -> Result<()> {
+            self.conn
+                .execute_batch(DEFERRED_EDGE_ORDER_INDEX.1)
+                .map_err(db_err)?;
+            for (_, create_sql) in DEFERRED_EDGE_TAIL_INDEXES {
+                self.conn.execute_batch(create_sql).map_err(db_err)?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT").map_err(db_err)?;
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(err);
+            }
+        }
+        self.conn.execute_batch("ANALYZE").map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Recreate all deferred secondary indexes, rebuild `nodes_fts` when
+    /// `rebuild_fts` is true, and refresh SQLite query-planner statistics via
+    /// `ANALYZE`.
+    pub fn finish_deferred_bulk_indexes(&mut self, rebuild_fts: bool) -> Result<()> {
+        self.finish_deferred_node_indexes(rebuild_fts)?;
+        self.finish_deferred_edge_indexes()
+    }
+
     /// Insert pre-serialized files into an already-open bulk transaction for a
     /// freshly cleared repository slice.
     ///
@@ -174,6 +388,18 @@ impl Store {
         &mut self,
         source_repo_id: &str,
         entries: &[(&PreparedFileWrite, Option<&PackageOwner>, Option<&str>)],
+    ) -> Result<BatchWriteSummary> {
+        self.write_prepared_fresh_batch_in_txn_with_fts(source_repo_id, entries, false)
+    }
+
+    /// Same as [`Self::write_prepared_fresh_batch_in_txn`], with `defer_fts`
+    /// skipping per-row `nodes_fts` inserts when the caller will invoke
+    /// [`Self::finish_deferred_bulk_indexes`] with `rebuild_fts = true`.
+    pub fn write_prepared_fresh_batch_in_txn_with_fts(
+        &mut self,
+        source_repo_id: &str,
+        entries: &[(&PreparedFileWrite, Option<&PackageOwner>, Option<&str>)],
+        defer_fts: bool,
     ) -> Result<BatchWriteSummary> {
         if entries.is_empty() {
             return Ok(BatchWriteSummary::default());
@@ -259,26 +485,28 @@ impl Store {
                         n.modifiers,
                         n.is_test as i32,
                         n.file_hash,
-                        extra.as_str(),
+                        extra.as_deref(),
                         source_repo_id,
                         rationale.as_deref(),
                     ])
                     .map_err(db_err)?;
-                let rowid = self.conn.last_insert_rowid();
-                insert_node_fts
-                    .execute(params![
-                        rowid,
-                        n.qualified_name,
-                        n.name,
-                        n.kind.as_str(),
-                        n.file_path,
-                        n.language,
-                        n.params,
-                        n.return_type,
-                        n.modifiers,
-                        rationale.as_deref(),
-                    ])
-                    .map_err(db_err)?;
+                if !defer_fts {
+                    let rowid = self.conn.last_insert_rowid();
+                    insert_node_fts
+                        .execute(params![
+                            rowid,
+                            n.qualified_name,
+                            n.name,
+                            n.kind.as_str(),
+                            n.file_path,
+                            n.language,
+                            n.params,
+                            n.return_type,
+                            n.modifiers,
+                            rationale.as_deref(),
+                        ])
+                        .map_err(db_err)?;
+                }
             }
 
             for (e, extra) in pf.edges.iter().zip(prepared.edge_extras.iter()) {
@@ -291,7 +519,7 @@ impl Store {
                         e.line,
                         e.confidence,
                         e.confidence_tier,
-                        extra.as_str(),
+                        extra.as_deref(),
                         source_repo_id,
                     ])
                     .map_err(db_err)?;

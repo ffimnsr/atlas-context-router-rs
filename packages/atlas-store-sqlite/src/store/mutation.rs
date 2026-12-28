@@ -371,14 +371,36 @@ impl Store {
         prefix: &str,
     ) -> Result<usize> {
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
-        let pattern = format!("{prefix}%");
-        let removed = self
-            .conn
-            .execute(
-                "DELETE FROM edges WHERE source_repo_id = ?1 AND confidence_tier LIKE ?2",
-                params![source_repo_id, pattern],
-            )
-            .map_err(db_err)?;
+        let removed = if prefix.is_empty() {
+            let mut stmt = self
+                .conn
+                .prepare_cached(
+                    "DELETE FROM edges WHERE source_repo_id = ?1 AND confidence_tier IS NOT NULL",
+                )
+                .map_err(db_err)?;
+            stmt.execute(params![source_repo_id]).map_err(db_err)?
+        } else if let Some(upper) = super::graph::prefix_upper_bound(prefix) {
+            let mut stmt = self
+                .conn
+                .prepare_cached(
+                    "DELETE FROM edges
+                     WHERE source_repo_id = ?1
+                       AND confidence_tier >= ?2
+                       AND confidence_tier < ?3",
+                )
+                .map_err(db_err)?;
+            stmt.execute(params![source_repo_id, prefix, upper])
+                .map_err(db_err)?
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare_cached(
+                    "DELETE FROM edges WHERE source_repo_id = ?1 AND confidence_tier >= ?2",
+                )
+                .map_err(db_err)?;
+            stmt.execute(params![source_repo_id, prefix])
+                .map_err(db_err)?
+        };
         Ok(removed)
     }
 

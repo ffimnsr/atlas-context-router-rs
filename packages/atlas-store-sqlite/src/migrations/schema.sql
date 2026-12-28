@@ -1,5 +1,5 @@
--- schema_version: 26
-PRAGMA user_version = 26;
+-- schema_version: 27
+PRAGMA user_version = 27;
 
 -- table: atlas_provenance
 CREATE TABLE atlas_provenance ( singleton_key INTEGER PRIMARY KEY CHECK(singleton_key = 1), db_kind TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, last_opened_by TEXT NOT NULL, last_opened_at TEXT NOT NULL );
@@ -94,17 +94,11 @@ CREATE TABLE snapshot_nodes ( snapshot_id INTEGER NOT NULL REFERENCES graph_snap
 -- index: idx_chunks_has_embedding
 CREATE INDEX idx_chunks_has_embedding ON retrieval_chunks (id) WHERE embedding IS NOT NULL;
 
--- index: idx_chunks_node_qn
-CREATE INDEX idx_chunks_node_qn ON retrieval_chunks (node_qn);
-
 -- index: idx_commits_repo_author_time
 CREATE INDEX idx_commits_repo_author_time ON commits (repo_id, author_time DESC, commit_sha DESC);
 
 -- index: idx_community_nodes_node_qn
 CREATE INDEX idx_community_nodes_node_qn ON community_nodes (node_qualified_name);
-
--- index: idx_edges_file_path
-CREATE INDEX idx_edges_file_path ON edges (file_path);
 
 -- index: idx_edges_order
 CREATE INDEX idx_edges_order ON edges (source_qualified, target_qualified, kind, file_path);
@@ -114,12 +108,6 @@ CREATE INDEX idx_edges_repo_confidence_tier ON edges (source_repo_id, confidence
 
 -- index: idx_edges_source_repo_file_path
 CREATE INDEX idx_edges_source_repo_file_path ON edges (source_repo_id, file_path);
-
--- index: idx_edges_source_repo_source
-CREATE INDEX idx_edges_source_repo_source ON edges (source_repo_id, source_qualified);
-
--- index: idx_edges_source_repo_target
-CREATE INDEX idx_edges_source_repo_target ON edges (source_repo_id, target_qualified);
 
 -- index: idx_edges_target_kind
 CREATE INDEX idx_edges_target_kind ON edges (target_qualified, kind);
@@ -141,9 +129,6 @@ CREATE INDEX idx_flow_memberships_node_qualified_name ON flow_memberships (node_
 
 -- index: idx_graph_build_state_source_repo
 CREATE INDEX idx_graph_build_state_source_repo ON graph_build_state (source_repo_id);
-
--- index: idx_nodes_file_parent
-CREATE INDEX idx_nodes_file_parent ON nodes (file_path, parent_name);
 
 -- index: idx_nodes_file_path_nocase
 CREATE INDEX idx_nodes_file_path_nocase ON nodes (file_path COLLATE NOCASE);

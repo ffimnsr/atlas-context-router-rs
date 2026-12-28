@@ -23,8 +23,9 @@ use atlas_core::{Edge, EdgeKind, Node, NodeKind};
 use atlas_store_sqlite::Store;
 use camino::Utf8Path;
 
-use crate::import_files::{ResolverConfig, load_resolver_config, resolve_import_files};
+use crate::import_files::{ResolverConfig, resolve_import_files};
 use crate::package_resolution::{ImportBinding, collect_import_bindings};
+use crate::post_process_snapshot::RepoNodeSnapshot;
 
 /// Languages whose scaffolding import edges are replaced by resolved edges.
 const CODE_LANGUAGES: &[&str] = &[
@@ -101,7 +102,7 @@ struct ImportIndex {
 }
 
 impl ImportIndex {
-    fn load(store: &Store, source_repo_id: &str, paths: &[String]) -> Result<Self> {
+    fn from_snapshot(snapshot: &RepoNodeSnapshot) -> Self {
         let mut index = Self {
             file_qns: HashMap::new(),
             languages: HashMap::new(),
@@ -110,8 +111,8 @@ impl ImportIndex {
             bindings: HashMap::new(),
             import_nodes: HashMap::new(),
         };
-        for path in paths {
-            let nodes = store.nodes_by_file_for_repo(source_repo_id, path)?;
+        for path in &snapshot.paths {
+            let nodes = snapshot.nodes_for_file(path);
             if nodes.is_empty() {
                 continue;
             }
@@ -133,7 +134,7 @@ impl ImportIndex {
             }
             index
                 .bindings
-                .insert(path.clone(), collect_import_bindings(&nodes));
+                .insert(path.clone(), collect_import_bindings(nodes));
             index.import_nodes.insert(
                 path.clone(),
                 nodes
@@ -144,10 +145,14 @@ impl ImportIndex {
             );
             index.symbols.insert(
                 path.clone(),
-                nodes.into_iter().filter(importable_node).collect(),
+                nodes
+                    .iter()
+                    .filter(|node| importable_node(node))
+                    .cloned()
+                    .collect(),
             );
         }
-        Ok(index)
+        index
     }
 }
 
@@ -157,14 +162,41 @@ pub fn refresh_import_edges(
     repo_root: &Utf8Path,
     source_repo_id: &str,
 ) -> Result<ImportEdgeSummary> {
-    let config = load_resolver_config(repo_root);
-    let paths = store.file_paths_with_prefix_for_repo(source_repo_id, "")?;
-    let index = ImportIndex::load(store, source_repo_id, &paths)?;
+    let snapshot = RepoNodeSnapshot::load(store, repo_root, source_repo_id)?;
+    let (summary, _) =
+        refresh_import_edges_with_snapshot(store, repo_root, source_repo_id, &snapshot, None)?;
+    Ok(summary)
+}
 
-    store.delete_edges_by_tier_prefix_for_repo(source_repo_id, "import_")?;
+/// Rebuild resolved import edges using a preloaded [`RepoNodeSnapshot`].
+///
+/// When `scope_files` is `Some`, only those files' `import_*` edges are deleted
+/// and recomputed (while resolving symbols against the full repo snapshot).
+/// Returns `(summary, rewritten_files)`.
+pub(crate) fn refresh_import_edges_with_snapshot(
+    store: &mut Store,
+    repo_root: &Utf8Path,
+    source_repo_id: &str,
+    snapshot: &RepoNodeSnapshot,
+    scope_files: Option<&[String]>,
+) -> Result<(ImportEdgeSummary, Vec<String>)> {
+    let config = &snapshot.resolver_config;
+    let index = ImportIndex::from_snapshot(snapshot);
+
+    let target_paths: &[String] = match scope_files {
+        Some(files) => {
+            store.delete_edges_by_tier_prefix_for_files(source_repo_id, "import_", files)?;
+            files
+        }
+        None => {
+            store.delete_edges_by_tier_prefix_for_repo(source_repo_id, "import_")?;
+            &snapshot.paths
+        }
+    };
 
     let mut summary = ImportEdgeSummary::default();
-    for path in &paths {
+    let mut rewritten_files = Vec::new();
+    for path in target_paths {
         let Some(file_qn) = index.file_qns.get(path) else {
             continue;
         };
@@ -192,7 +224,7 @@ pub fn refresh_import_edges(
             if binding.reexport {
                 continue;
             }
-            let Some(files) = resolve_import_files(&config, repo_root, path, language, binding)
+            let Some(files) = resolve_import_files(config, repo_root, path, language, binding)
             else {
                 summary.unresolved_bindings += 1;
                 continue;
@@ -219,7 +251,7 @@ pub fn refresh_import_edges(
                 for imported in symbol_names(binding, &index, &files) {
                     if let Some((target_file, target_qn)) = resolve_symbol(
                         &index,
-                        &config,
+                        config,
                         repo_root,
                         &files,
                         &imported,
@@ -334,9 +366,10 @@ pub fn refresh_import_edges(
         summary.resolved_files += added_files;
         summary.resolved_symbols += added_symbols;
         summary.files_rewritten += 1;
+        rewritten_files.push(path.clone());
     }
 
-    Ok(summary)
+    Ok((summary, rewritten_files))
 }
 
 fn link_edge(file_qn: &str, node: &Node) -> Edge {

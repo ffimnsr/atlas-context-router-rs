@@ -33,6 +33,7 @@ const GIT_LOCAL_ENV_VARS: &[&str] = &[
     "GIT_WORK_TREE",
 ];
 
+mod build_update_parity;
 mod context;
 mod content;
 mod core;

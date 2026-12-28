@@ -168,10 +168,7 @@ pub fn run_symbols(cli: &Cli) -> Result<()> {
                             "parent": node.parent_name,
                             "signature": node.params,
                             "return_type": node.return_type,
-                            "repo_id": node
-                                .extra_json
-                                .get("repo_id")
-                                .and_then(serde_json::Value::as_str),
+                            "repo_id": node.repo_id(),
                             "is_test": node.is_test,
                         });
                         // Match MCP shape: omit absent optional keys instead of

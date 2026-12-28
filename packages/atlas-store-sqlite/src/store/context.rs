@@ -3,7 +3,7 @@ use rusqlite::params;
 
 use super::{
     Store,
-    helpers::{canonicalize_repo_path, parse_repo_provenance, row_to_node},
+    helpers::{canonicalize_repo_path, row_to_edge_hydrated_at, row_to_node_hydrated_at},
 };
 
 /// Batch size for `IN (...)` probes so large candidate sets stay under SQLite's
@@ -50,61 +50,12 @@ enum EdgeDirection {
     Outbound,
 }
 
-fn row_to_node_and_edge(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Node, atlas_core::Edge)> {
-    // -- node --
-    let node_kind_str: String = row.get(1)?;
-    let node_kind = node_kind_str
-        .parse::<atlas_core::NodeKind>()
-        .unwrap_or(atlas_core::NodeKind::Function);
-    let node_extra_str: Option<String> = row.get(14)?;
-    let node_extra = node_extra_str
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or(serde_json::Value::Null);
-    let node_repo_provenance = parse_repo_provenance(&node_extra);
-    let node = Node {
-        id: atlas_core::NodeId(row.get(0)?),
-        kind: node_kind,
-        name: row.get(2)?,
-        qualified_name: row.get(3)?,
-        file_path: row.get(4)?,
-        line_start: row.get(5)?,
-        line_end: row.get(6)?,
-        language: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-        parent_name: row.get(8)?,
-        params: row.get(9)?,
-        return_type: row.get(10)?,
-        modifiers: row.get(11)?,
-        is_test: row.get::<_, i32>(12)? != 0,
-        file_hash: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
-        extra_json: node_extra,
-        repo_provenance: node_repo_provenance,
-    };
-
-    // -- edge --
-    let edge_kind_str: String = row.get(16)?;
-    let edge_kind = edge_kind_str
-        .parse::<atlas_core::EdgeKind>()
-        .unwrap_or(atlas_core::EdgeKind::References);
-    let edge_extra_str: Option<String> = row.get(23)?;
-    let edge_extra = edge_extra_str
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or(serde_json::Value::Null);
-    let edge_repo_provenance = parse_repo_provenance(&edge_extra);
-    let edge = atlas_core::Edge {
-        id: row.get(15)?,
-        kind: edge_kind,
-        source_qn: row.get(17)?,
-        target_qn: row.get(18)?,
-        file_path: row.get(19)?,
-        line: row.get(20)?,
-        confidence: row.get(21)?,
-        confidence_tier: row.get(22)?,
-        extra_json: edge_extra,
-        repo_provenance: edge_repo_provenance,
-    };
-
+fn row_to_node_and_edge(
+    row: &rusqlite::Row<'_>,
+    repo_map: &std::collections::HashMap<String, atlas_core::RepoProvenance>,
+) -> rusqlite::Result<(Node, atlas_core::Edge)> {
+    let node = row_to_node_hydrated_at(row, 0, repo_map)?;
+    let edge = row_to_edge_hydrated_at(row, 16, repo_map)?;
     Ok((node, edge))
 }
 
@@ -112,17 +63,19 @@ impl Store {
     pub fn node_by_qname(&self, qname: &str) -> Result<Option<Node>> {
         use rusqlite::OptionalExtension;
         let db_err = |e: rusqlite::Error| AtlasError::Db(e.to_string());
-        self.conn
-            .query_row(
-                "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
-                        language, parent_name, params, return_type, modifiers,
-                        is_test, file_hash, extra_json
-                 FROM nodes WHERE qualified_name = ?1",
-                [qname],
-                row_to_node,
-            )
-            .optional()
-            .map_err(db_err)
+        self.with_repo_provenance_map(|repo_map| {
+            self.conn
+                .query_row(
+                    "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
+                            language, parent_name, params, return_type, modifiers,
+                            is_test, file_hash, extra_json, source_repo_id
+                     FROM nodes WHERE qualified_name = ?1",
+                    [qname],
+                    |row| row_to_node_hydrated_at(row, 0, repo_map),
+                )
+                .optional()
+                .map_err(db_err)
+        })
     }
 
     /// Return all nodes whose `name` column exactly matches `name`, bounded by
@@ -134,19 +87,23 @@ impl Store {
             .prepare(
                 "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                         language, parent_name, params, return_type, modifiers,
-                        is_test, file_hash, extra_json
+                        is_test, file_hash, extra_json, source_repo_id
                  FROM nodes
                  WHERE name = ?1
                  ORDER BY file_path, line_start
                  LIMIT ?2",
             )
             .map_err(db_err)?;
-        let rows = stmt
-            .query_map(params![name, limit as i64], row_to_node)
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt
+                .query_map(params![name, limit as i64], |row| {
+                    row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     /// Return all nodes whose `name` column starts with `prefix`, bounded by
@@ -168,19 +125,23 @@ impl Store {
             .prepare(
                 "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                         language, parent_name, params, return_type, modifiers,
-                        is_test, file_hash, extra_json
+                        is_test, file_hash, extra_json, source_repo_id
                  FROM nodes
                  WHERE name LIKE ?1 ESCAPE '\\'
                  ORDER BY length(name), name, file_path, line_start
                  LIMIT ?2",
             )
             .map_err(db_err)?;
-        let rows = stmt
-            .query_map(params![pattern, limit as i64], row_to_node)
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt
+                .query_map(params![pattern, limit as i64], |row| {
+                    row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     /// Shared implementation for directed edge lookups by qualified name.
@@ -208,9 +169,10 @@ impl Store {
             "SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path,
                     n.line_start, n.line_end, n.language, n.parent_name,
                     n.params, n.return_type, n.modifiers, n.is_test,
-                    n.file_hash, n.extra_json,
+                    n.file_hash, n.extra_json, n.source_repo_id,
                     e.id, e.kind, e.source_qualified, e.target_qualified,
-                    e.file_path, e.line, e.confidence, e.confidence_tier, e.extra_json
+                    e.file_path, e.line, e.confidence, e.confidence_tier, e.extra_json,
+                    e.source_repo_id
              FROM edges e
              JOIN nodes n ON n.qualified_name = e.{join_column}
              WHERE e.{filter_column} = ?1{kind_filter}
@@ -218,12 +180,16 @@ impl Store {
              LIMIT ?2"
         );
         let mut stmt = self.conn.prepare_cached(&sql).map_err(db_err)?;
-        let rows = stmt
-            .query_map(params![qname, limit as i64], row_to_node_and_edge)
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt
+                .query_map(params![qname, limit as i64], |row| {
+                    row_to_node_and_edge(row, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     /// Return nodes that call `qname` (i.e. edges of kind `calls` with
@@ -270,9 +236,10 @@ impl Store {
                 "SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path,
                         n.line_start, n.line_end, n.language, n.parent_name,
                         n.params, n.return_type, n.modifiers, n.is_test,
-                        n.file_hash, n.extra_json,
+                        n.file_hash, n.extra_json, n.source_repo_id,
                         e.id, e.kind, e.source_qualified, e.target_qualified,
-                        e.file_path, e.line, e.confidence, e.confidence_tier, e.extra_json
+                        e.file_path, e.line, e.confidence, e.confidence_tier, e.extra_json,
+                        e.source_repo_id
                  FROM edges e
                  JOIN nodes n ON (
                      (e.source_qualified = ?1 AND n.qualified_name = e.target_qualified)
@@ -285,12 +252,16 @@ impl Store {
                  LIMIT ?2",
             )
             .map_err(db_err)?;
-        let rows = stmt
-            .query_map(params![qname, limit as i64], row_to_node_and_edge)
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt
+                .query_map(params![qname, limit as i64], |row| {
+                    row_to_node_and_edge(row, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     /// Return nodes that share the same `parent_name` and `file_path` as the
@@ -305,7 +276,7 @@ impl Store {
                 "SELECT s.id, s.kind, s.name, s.qualified_name, s.file_path,
                         s.line_start, s.line_end, s.language, s.parent_name,
                         s.params, s.return_type, s.modifiers, s.is_test,
-                        s.file_hash, s.extra_json
+                        s.file_hash, s.extra_json, s.source_repo_id
                  FROM nodes seed
                  JOIN nodes s ON s.file_path = seed.file_path
                               AND s.parent_name = seed.parent_name
@@ -316,12 +287,16 @@ impl Store {
                  LIMIT ?2",
             )
             .map_err(db_err)?;
-        let rows = stmt
-            .query_map(params![qname, limit as i64], row_to_node)
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt
+                .query_map(params![qname, limit as i64], |row| {
+                    row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     /// Return nodes connected to `qname` via `tests` or `tested_by` edges
@@ -343,9 +318,10 @@ impl Store {
                 "SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path,
                         n.line_start, n.line_end, n.language, n.parent_name,
                         n.params, n.return_type, n.modifiers, n.is_test,
-                        n.file_hash, n.extra_json,
+                        n.file_hash, n.extra_json, n.source_repo_id,
                         e.id, e.kind, e.source_qualified, e.target_qualified,
-                        e.file_path, e.line, e.confidence, e.confidence_tier, e.extra_json
+                        e.file_path, e.line, e.confidence, e.confidence_tier, e.extra_json,
+                        e.source_repo_id
                  FROM edges e
                  JOIN nodes n ON (
                      (e.source_qualified = ?1 AND n.qualified_name = e.target_qualified)
@@ -365,12 +341,16 @@ impl Store {
                  LIMIT ?2",
             )
             .map_err(db_err)?;
-        let rows = stmt
-            .query_map(params![qname, limit as i64], row_to_node_and_edge)
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(rows)
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = stmt
+                .query_map(params![qname, limit as i64], |row| {
+                    row_to_node_and_edge(row, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(rows)
+        })
     }
 
     /// Return the subset of `targets` that already have an inbound semantic edge.
@@ -765,7 +745,7 @@ impl Store {
             "SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path,
                     n.line_start, n.line_end, n.language, n.parent_name,
                     n.params, n.return_type, n.modifiers, n.is_test,
-                    n.file_hash, n.extra_json
+                    n.file_hash, n.extra_json, n.source_repo_id
              FROM nodes n
              WHERE n.is_test = 0
                AND n.kind IN ('function','method','class','struct','enum',
@@ -782,34 +762,40 @@ impl Store {
                      AND e.kind IN ('calls','references','imports','extends','implements')
                )",
         );
-        let rows = if let Some(subpath) = subpath {
-            sql.push_str("\n               AND n.file_path LIKE ?1 ESCAPE '\\'");
-            sql.push_str(
-                "\n             ORDER BY n.file_path, n.line_start\n             LIMIT ?2",
-            );
+        self.with_repo_provenance_map(|repo_map| {
+            let rows = if let Some(subpath) = subpath {
+                sql.push_str("\n               AND n.file_path LIKE ?1 ESCAPE '\\'");
+                sql.push_str(
+                    "\n             ORDER BY n.file_path, n.line_start\n             LIMIT ?2",
+                );
 
-            let like_pattern = {
-                let escaped = subpath
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_");
-                format!("{escaped}%")
+                let like_pattern = {
+                    let escaped = subpath
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_");
+                    format!("{escaped}%")
+                };
+                let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+                stmt.query_map(params![like_pattern, limit as i64], |row| {
+                    row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect()
+            } else {
+                sql.push_str(
+                    "\n             ORDER BY n.file_path, n.line_start\n             LIMIT ?1",
+                );
+                let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+                stmt.query_map(params![limit as i64], |row| {
+                    row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect()
             };
-            let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
-            stmt.query_map(params![like_pattern, limit as i64], row_to_node)
-                .map_err(db_err)?
-                .filter_map(|r| r.ok())
-                .collect()
-        } else {
-            sql.push_str(
-                "\n             ORDER BY n.file_path, n.line_start\n             LIMIT ?1",
-            );
-            let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
-            stmt.query_map(params![limit as i64], row_to_node)
-                .map_err(db_err)?
-                .filter_map(|r| r.ok())
-                .collect()
-        };
-        Ok(rows)
+            Ok(rows)
+        })
     }
 }

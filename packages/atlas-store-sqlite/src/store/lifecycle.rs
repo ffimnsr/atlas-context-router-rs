@@ -8,7 +8,7 @@ use tracing::{debug, info};
 
 use crate::migrations::{LATEST_VERSION, MIGRATION_SET};
 
-use super::{DanglingEdge, Store, helpers::row_to_node};
+use super::{DanglingEdge, Store, helpers::row_to_node_hydrated_at};
 
 impl Store {
     const NONCANONICAL_PATH_LIMIT: usize = 100;
@@ -32,6 +32,7 @@ impl Store {
         let mut store = Self {
             conn,
             trie_cache: std::cell::RefCell::new(None),
+            repo_provenance_cache: std::cell::RefCell::new(None),
             _thread_bound: std::marker::PhantomData,
         };
         store.migrate()?;
@@ -429,14 +430,14 @@ impl Store {
         let mut issues = Vec::new();
 
         for (table, predicate) in [
-            ("files", "source_repo_id = ''"),
+            ("files", "TRIM(source_repo_id) = ''"),
             (
                 "nodes",
-                "source_repo_id = '' OR json_extract(COALESCE(extra_json, 'null'), '$.repo_provenance.repo_id') IS NULL",
+                "TRIM(source_repo_id) = '' OR (json_type(extra_json, '$.repo_provenance') IS NOT NULL AND json_extract(extra_json, '$.repo_provenance.repo_id') IS NULL)",
             ),
             (
                 "edges",
-                "source_repo_id = '' OR json_extract(COALESCE(extra_json, 'null'), '$.repo_provenance.repo_id') IS NULL",
+                "TRIM(source_repo_id) = '' OR (json_type(extra_json, '$.repo_provenance') IS NOT NULL AND json_extract(extra_json, '$.repo_provenance.repo_id') IS NULL)",
             ),
         ] {
             if issues.len() >= limit {
@@ -571,7 +572,7 @@ impl Store {
             SELECT n.id, n.kind, n.name, n.qualified_name, n.file_path,
                    n.line_start, n.line_end, n.language, n.parent_name,
                    n.params, n.return_type, n.modifiers, n.is_test,
-                   n.file_hash, n.extra_json
+                   n.file_hash, n.extra_json, n.source_repo_id
             FROM nodes n
             WHERE NOT EXISTS (
                 SELECT 1 FROM edges e
@@ -582,12 +583,16 @@ impl Store {
             LIMIT ?1
         ";
         let mut stmt = self.conn.prepare(sql).map_err(db_err)?;
-        let nodes = stmt
-            .query_map(params![limit as i64], row_to_node)
-            .map_err(db_err)?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(nodes)
+        self.with_repo_provenance_map(|repo_map| {
+            let nodes = stmt
+                .query_map(params![limit as i64], |row| {
+                    row_to_node_hydrated_at(row, 0, repo_map)
+                })
+                .map_err(db_err)?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(nodes)
+        })
     }
 
     /// Return edges whose `source_qn` or `target_qn` do not match any node in the graph.

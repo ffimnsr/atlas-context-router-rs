@@ -22,11 +22,13 @@ use rayon::prelude::*;
 use crate::annotate::{annotate_parsed_file_owner, annotate_parsed_file_repo};
 use crate::build::{BuildProgressCallback, BuildProgressEvent};
 use crate::build_budget::{BuildBudgetDecision, BuildBudgetTracker};
-use crate::call_resolution::reconcile_call_targets;
 use crate::config::BuildRunBudget;
 use crate::owner_graph::refresh_owner_graphs;
 use crate::update_files::{
     delete_existing_file_graphs, existing_file_graph_deletions, explicit_file_change,
+};
+use crate::update_post_process::{
+    UpdateChangeProfile, load_old_export_surfaces, run_update_post_process,
 };
 
 type ParseWorkItem = (String, camino::Utf8PathBuf, Option<tree_sitter::Tree>);
@@ -201,16 +203,29 @@ fn supported_candidates(
 }
 
 /// Process incremental graph update for `repo_root`, writing to `db_path`.
+#[cfg(test)]
 pub fn update_graph(
     repo_root: &Utf8Path,
     db_path: &str,
     opts: &UpdateOptions,
 ) -> Result<UpdateSummary> {
+    let mut store =
+        Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
+    update_graph_with_store(repo_root, db_path, &mut store, opts, false)
+}
+
+/// Same as [`update_graph`], reusing an already-open [`Store`] handle so CLI
+/// lifecycle orchestration avoids redundant SQLite opens and migrations.
+pub(crate) fn update_graph_with_store(
+    repo_root: &Utf8Path,
+    db_path: &str,
+    store: &mut Store,
+    opts: &UpdateOptions,
+    source_verified_in_command: bool,
+) -> Result<UpdateSummary> {
     let started = Instant::now();
     let mut budget = BuildBudgetTracker::new(opts.budget);
 
-    let mut store =
-        Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
     let source_repo_id = opts
         .source_repo_id
         .clone()
@@ -232,8 +247,8 @@ pub fn update_graph(
             "graph has no parser fingerprint; run `atlas build` before `atlas update` for '{repo_root}'"
         ),
     }
-
-    let owners = discover_package_owners(repo_root).context("cannot discover package owners")?;
+    let cov_cache_key =
+        crate::coverage::coverage_cache_key(&expected_fingerprint, &opts.extension_language);
 
     if let Some(cb) = &opts.progress {
         cb(BuildProgressEvent::ScanStarted);
@@ -245,7 +260,7 @@ pub fn update_graph(
     let git_changes: Vec<atlas_core::model::ChangedFile> = match &opts.target {
         UpdateTarget::Files(paths) => paths
             .iter()
-            .map(|p| explicit_file_change(&store, repo_root, &source_repo_id, p))
+            .map(|p| explicit_file_change(store, repo_root, &source_repo_id, p))
             .collect::<Result<Vec<_>>>()?,
         UpdateTarget::Batch(changes) => changes
             .iter()
@@ -282,6 +297,14 @@ pub fn update_graph(
     let mut to_delete: Vec<String> = Vec::new();
     let mut to_parse_paths: Vec<String> = Vec::new();
     let mut to_rename: Vec<(String, String)> = Vec::new(); // (old_path, new_path)
+    let mut modify_only = true;
+    // Defer package-owner filesystem discovery until at least one change exists
+    // so 0-file no-op updates avoid walking the worktree for manifests.
+    let owners = if git_changes.is_empty() {
+        None
+    } else {
+        Some(discover_package_owners(repo_root).context("cannot discover package owners")?)
+    };
 
     for cf in &git_changes {
         if matches!(
@@ -292,8 +315,12 @@ pub fn update_graph(
         }
 
         match cf.change_type {
-            ChangeType::Deleted => to_delete.push(cf.path.clone()),
+            ChangeType::Deleted => {
+                modify_only = false;
+                to_delete.push(cf.path.clone());
+            }
             ChangeType::Renamed => {
+                modify_only = false;
                 if let Some(old) = &cf.old_path {
                     // Check whether content is unchanged: if so, preserve node ids.
                     let new_abs = repo_root.join(&cf.path);
@@ -307,7 +334,8 @@ pub fn update_graph(
                         .ok()
                         .flatten();
                     let new_owner_id = owners
-                        .owner_for_path(&cf.path)
+                        .as_ref()
+                        .and_then(|o| o.owner_for_path(&cf.path))
                         .map(|owner| owner.owner_id.clone());
                     if let (Some(nh), Some(sh)) = (&new_hash, &stored_hash)
                         && nh == sh
@@ -321,12 +349,36 @@ pub fn update_graph(
                 to_parse_paths.push(cf.path.clone());
             }
             ChangeType::Copied => {
+                modify_only = false;
                 to_parse_paths.push(cf.path.clone());
             }
-            _ => {
+            ChangeType::Added => {
+                modify_only = false;
                 if !matches!(opts.target, UpdateTarget::Files(_))
                     && let Ok(Some(stored_hash)) =
                         store.file_hash_for_repo(&source_repo_id, &cf.path)
+                {
+                    let new_abs = repo_root.join(&cf.path);
+                    if let Ok(new_hash) = hash_file(&new_abs)
+                        && new_hash == stored_hash
+                    {
+                        continue;
+                    }
+                }
+                to_parse_paths.push(cf.path.clone());
+            }
+            ChangeType::Modified => {
+                let stored_hash = store
+                    .file_hash_for_repo(&source_repo_id, &cf.path)
+                    .ok()
+                    .flatten();
+                if stored_hash.is_none() {
+                    // Explicit `--files` on a newly added file enters as Modified;
+                    // treat it as a worktree addition so coverage rescans.
+                    modify_only = false;
+                }
+                if !matches!(opts.target, UpdateTarget::Files(_))
+                    && let Some(stored_hash) = stored_hash
                 {
                     let new_abs = repo_root.join(&cf.path);
                     if let Ok(new_hash) = hash_file(&new_abs)
@@ -354,14 +406,17 @@ pub fn update_graph(
         }
 
         let (budget_counters, budget_report) = budget.finish();
-        let coverage = crate::coverage::measure_repo_coverage(
+        let coverage = crate::coverage::resolve_update_coverage(
             repo_root,
-            &store,
+            store,
             &source_repo_id,
+            &cov_cache_key,
+            true,
+            opts.dry_run,
+            None,
             &opts.external_parsers,
             &opts.extension_language,
-        )
-        .unwrap_or_default();
+        );
 
         return Ok(UpdateSummary {
             deleted: 0,
@@ -389,7 +444,17 @@ pub fn update_graph(
         });
     }
 
-    let backup_info = crate::backup::pre_write_backup(&store, db_path, &opts.backup, opts.dry_run)?;
+    let owners = match owners {
+        Some(owners) => owners,
+        None => discover_package_owners(repo_root).context("cannot discover package owners")?,
+    };
+    let backup_info = crate::backup::pre_write_backup_with_verified_source(
+        store,
+        db_path,
+        &opts.backup,
+        opts.dry_run,
+        source_verified_in_command,
+    )?;
     store
         .tune_for_bulk_build()
         .context("cannot tune database for bulk update")?;
@@ -419,16 +484,17 @@ pub fn update_graph(
                 .map(|sigs| (p.clone(), sigs))
         })
         .collect();
+    let old_export_surfaces = load_old_export_surfaces(store, &source_repo_id, &to_parse_paths);
     drop(_sig_span);
 
     // ── Delete stale graphs ───────────────────────────────────────────────────
     // Only slices that still exist in the graph count as deletions, so a
     // repeated explicit `--files` update of the same removed path is a no-op.
     let deleted_count = if opts.dry_run {
-        existing_file_graph_deletions(&store, &source_repo_id, &to_delete)?.len()
+        existing_file_graph_deletions(store, &source_repo_id, &to_delete)?.len()
     } else {
         let _del_span = tracing::info_span!("update.delete_stale").entered();
-        delete_existing_file_graphs(&mut store, &source_repo_id, &to_delete)?
+        delete_existing_file_graphs(store, &source_repo_id, &to_delete)?
     };
 
     let mut registry = ParserRegistry::with_defaults();
@@ -780,7 +846,7 @@ pub fn update_graph(
             });
         }
         refresh_owner_graphs(
-            &mut store,
+            store,
             repo_root,
             &owners,
             &source_repo_id,
@@ -790,118 +856,42 @@ pub fn update_graph(
     }
 
     let resolved_paths: Vec<String> = all_parsed.iter().map(|pf| pf.path.clone()).collect();
+    let parsed_count = parsed_changed.len() + parsed_deps.len();
+    let (budget_counters, budget_report) = budget.finish();
     let mut call_target_reconcile_failures = 0usize;
     let mut reachability = crate::reachability::ReachabilitySummary::default();
     let mut import_edges = crate::import_edges::ImportEdgeSummary::default();
-    if !opts.dry_run {
-        if let Some(cb) = &opts.progress {
-            cb(BuildProgressEvent::PostProcessStarted {
-                phase: "import_edges",
-            });
-        }
-        match crate::import_edges::refresh_import_edges(&mut store, repo_root, &source_repo_id) {
-            Ok(summary) => import_edges = summary,
-            Err(err) => {
-                tracing::warn!("import-edge resolution failed during update: {err:#}");
-            }
-        }
-    }
-
     let mut heritage = crate::heritage::HeritageSummary::default();
-    if !opts.dry_run {
-        if let Some(cb) = &opts.progress {
-            cb(BuildProgressEvent::PostProcessStarted { phase: "heritage" });
-        }
-        match crate::heritage::refresh_heritage_edges(&mut store, repo_root, &source_repo_id) {
-            Ok(summary) => heritage = summary,
-            Err(err) => {
-                tracing::warn!("heritage-edge resolution failed during update: {err:#}");
-            }
-        }
-    }
-
-    if !resolved_paths.is_empty() && !opts.dry_run {
-        if let Some(cb) = &opts.progress {
-            cb(BuildProgressEvent::PostProcessStarted {
-                phase: "call_targets",
-            });
-        }
-        match reconcile_call_targets(&mut store, repo_root, &source_repo_id, &resolved_paths) {
-            Ok(reconcile) => {
-                tracing::debug!(
-                    touched_files = reconcile.touched_files,
-                    "call-target reconcile complete"
-                );
-                reachability = reconcile.reachability;
-            }
-            Err(err) => {
-                call_target_reconcile_failures += 1;
-                tracing::warn!("late call-target resolution failed during update: {err:#}");
-            }
-        }
-    }
-
-    if !opts.dry_run {
-        if let Some(cb) = &opts.progress {
-            cb(BuildProgressEvent::PostProcessStarted {
-                phase: "reference_edges",
-            });
-        }
-        let reference_enabled = crate::Config::load(&crate::paths::atlas_dir(repo_root.as_str()))
-            .map(|config| config.graph.reference_edges)
-            .unwrap_or(true);
-        match crate::reference_edges::apply_reference_edges(
-            &mut store,
-            repo_root,
-            &source_repo_id,
-            reference_enabled,
-        ) {
-            Ok(summary) => tracing::debug!(
-                files = summary.files,
-                edges = summary.edges,
-                unresolved = summary.unresolved,
-                "reference edges complete"
-            ),
-            Err(err) => tracing::warn!("reference-edge pass failed during update: {err:#}"),
-        }
-    }
-
-    let parsed_count = parsed_changed.len() + parsed_deps.len();
-
-    let (budget_counters, budget_report) = budget.finish();
-    let mut warnings = Vec::new();
     let mut mention_resolved = 0usize;
     let mut mention_ambiguous = 0usize;
+    let mut warnings = Vec::new();
     if !opts.dry_run {
-        if let Some(cb) = &opts.progress {
-            cb(BuildProgressEvent::PostProcessStarted {
-                phase: "doc_mentions",
-            });
-        }
-        match crate::doc_mentions::refresh_doc_mentions(&mut store, repo_root, &source_repo_id) {
-            Ok(summary) => {
-                mention_resolved = summary.resolved;
-                mention_ambiguous = summary.ambiguous;
-            }
-            Err(err) => warnings.push(format!("doc mention resolution degraded: {err:#}")),
-        }
-    }
-    if !opts.dry_run {
-        if let Some(cb) = &opts.progress {
-            cb(BuildProgressEvent::PostProcessStarted {
-                phase: "fold_duplicates",
-            });
-        }
-        match store.fold_duplicate_edges_for_repo(&source_repo_id) {
-            Ok(fold) => {
-                tracing::debug!(
-                    groups_folded = fold.groups_folded,
-                    rows_removed = fold.rows_removed,
-                    "duplicate edge fold complete"
-                );
-            }
-            Err(err) => warnings.push(format!("duplicate edge folding degraded: {err:#}")),
-        }
+        let change_profile = UpdateChangeProfile::compute(
+            store,
+            repo_root,
+            &source_repo_id,
+            &to_delete,
+            &to_rename,
+            &old_sigs,
+            &old_export_surfaces,
+            &parsed_changed,
+            &parsed_deps,
+        );
+        let post = run_update_post_process(
+            store,
+            repo_root,
+            &source_repo_id,
+            &resolved_paths,
+            &change_profile,
+            opts.progress.as_ref(),
+        );
+        import_edges = post.import_edges;
+        heritage = post.heritage;
+        reachability = post.reachability;
+        call_target_reconcile_failures = post.call_target_reconcile_failures;
+        mention_resolved = post.mention_resolved;
+        mention_ambiguous = post.mention_ambiguous;
+        warnings.extend(post.warnings);
     }
     if chunk_upsert_failures > 0 {
         let suffix = if chunk_upsert_failures == 1 { "" } else { "s" };
@@ -920,14 +910,17 @@ pub fn update_graph(
         ));
     }
 
-    let coverage = crate::coverage::measure_repo_coverage(
+    let coverage = crate::coverage::resolve_update_coverage(
         repo_root,
-        &store,
+        store,
         &source_repo_id,
+        &cov_cache_key,
+        modify_only,
+        opts.dry_run,
+        Some(&registry),
         &opts.external_parsers,
         &opts.extension_language,
-    )
-    .unwrap_or_default();
+    );
     let summary = UpdateSummary {
         deleted: deleted_count,
         renamed: renamed_count,

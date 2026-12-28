@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use atlas_core::{
     AtlasError, Edge, EdgeKind, Node, NodeId, NodeKind, ParsedFile, RepoProvenance, Result,
@@ -6,7 +7,7 @@ use atlas_core::{
 use atlas_repo::{CanonicalRepoPath, stable_repo_fingerprint};
 use rusqlite::{Row, params};
 
-use super::Store;
+use super::{Store, provenance_cache::resolve_from_map};
 
 #[derive(Debug, Clone)]
 pub(super) struct CanonicalizedGraphData {
@@ -274,8 +275,44 @@ pub(super) fn row_to_node_at(row: &Row<'_>, base: usize) -> rusqlite::Result<Nod
     })
 }
 
+/// Decode a node whose column block starts at `base` and hydrate
+/// `repo_provenance` from `source_repo_id` at column `base + 15` (when
+/// selected) via `repo_map` if `extra_json` does not carry embedded provenance.
+pub(super) fn row_to_node_hydrated_at(
+    row: &Row<'_>,
+    base: usize,
+    repo_map: &HashMap<String, RepoProvenance>,
+) -> rusqlite::Result<Node> {
+    let mut node = row_to_node_at(row, base)?;
+    if node.repo_provenance.is_none()
+        && let Ok(Some(repo_id)) = row.get::<_, Option<String>>(base + 15)
+        && !repo_id.is_empty()
+    {
+        node.repo_provenance = Some(resolve_from_map(repo_map, &repo_id));
+    }
+    Ok(node)
+}
+
 pub(super) fn row_to_edge(row: &Row<'_>) -> rusqlite::Result<Edge> {
     row_to_edge_at(row, 0)
+}
+
+/// Decode an edge whose column block starts at `base` and hydrate
+/// `repo_provenance` from `source_repo_id` at column `base + 9` (when
+/// selected) via `repo_map` if `extra_json` does not carry embedded provenance.
+pub(super) fn row_to_edge_hydrated_at(
+    row: &Row<'_>,
+    base: usize,
+    repo_map: &HashMap<String, RepoProvenance>,
+) -> rusqlite::Result<Edge> {
+    let mut edge = row_to_edge_at(row, base)?;
+    if edge.repo_provenance.is_none()
+        && let Ok(Some(repo_id)) = row.get::<_, Option<String>>(base + 9)
+        && !repo_id.is_empty()
+    {
+        edge.repo_provenance = Some(resolve_from_map(repo_map, &repo_id));
+    }
+    Ok(edge)
 }
 
 /// Decode an edge whose column block starts at `base`.

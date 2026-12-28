@@ -247,8 +247,8 @@
       "check": "schema_version",
       "status": "pass",
       "ok": true,
-      "message": "graph=26/26 content=13/13 session=21/21",
-      "detail": "graph=26/26 content=13/13 session=21/21",
+      "message": "graph=27/27 content=13/13 session=21/21",
+      "detail": "graph=27/27 content=13/13 session=21/21",
       "issue_code": null,
       "details": {
         "label": "schema_version",

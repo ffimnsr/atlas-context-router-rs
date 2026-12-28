@@ -133,6 +133,7 @@ impl Store {
                 params![repo_root, source_repo_id],
             )
             .map_err(|e| AtlasError::Db(e.to_string()))?;
+        self.invalidate_repo_provenance_cache();
         Ok(())
     }
 
@@ -385,10 +386,92 @@ impl Store {
             .map_err(|e| AtlasError::Db(e.to_string()))?;
         Ok(())
     }
+
+    /// Count persisted graph files for `source_repo_id` without materializing
+    /// every path and hash string.
+    pub fn file_count_for_repo(&self, source_repo_id: &str) -> Result<usize> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM files WHERE source_repo_id = ?1",
+                params![source_repo_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| AtlasError::Db(e.to_string()))?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// Return the cached coverage scan `(fingerprint, files_scanned, unclassified_top_extensions)`
+    /// recorded by the last build or structural update for `source_repo_id`.
+    #[allow(clippy::type_complexity)]
+    pub fn cached_coverage_scan(
+        &self,
+        source_repo_id: &str,
+    ) -> Result<Option<(String, usize, Vec<(String, usize)>)>> {
+        use rusqlite::OptionalExtension;
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM metadata WHERE key = ?1",
+                params![coverage_scan_key(source_repo_id)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| AtlasError::Db(e.to_string()))?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let Ok(parsed) = serde_json::from_str::<CachedCoveragePayload>(&raw) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            parsed.fingerprint,
+            parsed.files_scanned,
+            parsed.unclassified_top_extensions,
+        )))
+    }
+
+    /// Persist the tracked-file coverage scan for `source_repo_id` so no-op and
+    /// modify-only incremental updates avoid full-worktree rescans.
+    pub fn set_cached_coverage_scan(
+        &self,
+        source_repo_id: &str,
+        fingerprint: &str,
+        files_scanned: usize,
+        unclassified_top_extensions: &[(String, usize)],
+    ) -> Result<()> {
+        let payload = serde_json::to_string(&CachedCoveragePayload {
+            fingerprint: fingerprint.to_owned(),
+            files_scanned,
+            unclassified_top_extensions: unclassified_top_extensions.to_vec(),
+        })
+        .map_err(AtlasError::Serde)?;
+        self.conn
+            .execute(
+                "INSERT INTO metadata(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                 WHERE metadata.value <> excluded.value",
+                params![coverage_scan_key(source_repo_id), payload],
+            )
+            .map_err(|e| AtlasError::Db(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedCoveragePayload {
+    fingerprint: String,
+    files_scanned: usize,
+    unclassified_top_extensions: Vec<(String, usize)>,
 }
 
 const PARSER_FINGERPRINT_KEY_PREFIX: &str = "atlas_parser_fingerprint:";
+const COVERAGE_SCAN_KEY_PREFIX: &str = "atlas_coverage_scan:";
 
 fn parser_fingerprint_key(source_repo_id: &str) -> String {
     format!("{PARSER_FINGERPRINT_KEY_PREFIX}{source_repo_id}")
+}
+
+fn coverage_scan_key(source_repo_id: &str) -> String {
+    format!("{COVERAGE_SCAN_KEY_PREFIX}{source_repo_id}")
 }

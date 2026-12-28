@@ -12,15 +12,16 @@
 //! through the import bindings, bounded to depth 3. The pass is idempotent:
 //! `heritage_` tiers are deleted before re-emission.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use atlas_core::{Edge, EdgeKind, Node, NodeKind};
 use atlas_store_sqlite::Store;
 use camino::Utf8Path;
 
-use crate::import_files::{ResolverConfig, load_resolver_config, resolve_import_files};
+use crate::import_files::{ResolverConfig, resolve_import_files};
 use crate::package_resolution::{ImportBinding, collect_import_bindings};
+use crate::post_process_snapshot::RepoNodeSnapshot;
 
 #[derive(Debug, Default, Clone)]
 pub struct HeritageSummary {
@@ -333,8 +334,29 @@ pub fn refresh_heritage_edges(
     repo_root: &Utf8Path,
     source_repo_id: &str,
 ) -> Result<HeritageSummary> {
-    let config = load_resolver_config(repo_root);
-    let paths = store.file_paths_with_prefix_for_repo(source_repo_id, "")?;
+    let snapshot = RepoNodeSnapshot::load(store, repo_root, source_repo_id)?;
+    let (summary, _) =
+        refresh_heritage_edges_with_snapshot(store, repo_root, source_repo_id, &snapshot, None)?;
+    Ok(summary)
+}
+
+/// Rebuild heritage (`extends`/`implements`) edges using a preloaded
+/// [`RepoNodeSnapshot`].
+///
+/// When `scope_files` is `Some`, only declarations in those files are
+/// recomputed and rewritten while resolving base types against the full repo
+/// snapshot. Returns `(summary, rewritten_files)`.
+pub(crate) fn refresh_heritage_edges_with_snapshot(
+    store: &mut Store,
+    repo_root: &Utf8Path,
+    source_repo_id: &str,
+    snapshot: &RepoNodeSnapshot,
+    scope_files: Option<&[String]>,
+) -> Result<(HeritageSummary, Vec<String>)> {
+    let config = &snapshot.resolver_config;
+    let scope_set: Option<HashSet<&str>> =
+        scope_files.map(|files| files.iter().map(String::as_str).collect());
+
     let mut index = HeritageIndex {
         file_qns: HashMap::new(),
         languages: HashMap::new(),
@@ -342,9 +364,8 @@ pub fn refresh_heritage_edges(
         types_by_name: HashMap::new(),
         declarations: Vec::new(),
     };
-    let mut nodes_by_file: BTreeMap<String, Vec<Node>> = BTreeMap::new();
-    for path in &paths {
-        let nodes = store.nodes_by_file_for_repo(source_repo_id, path)?;
+    for path in &snapshot.paths {
+        let nodes = snapshot.nodes_for_file(path);
         let Some(file_node) = nodes.iter().find(|node| node.kind == NodeKind::File) else {
             continue;
         };
@@ -354,11 +375,14 @@ pub fn refresh_heritage_edges(
         index
             .languages
             .insert(path.clone(), file_node.language.clone());
-        let bindings = collect_import_bindings(&nodes);
+        let bindings = collect_import_bindings(nodes);
         if !bindings.is_empty() {
             index.bindings.insert(path.clone(), bindings);
         }
-        for node in &nodes {
+        let in_scope = scope_set
+            .as_ref()
+            .is_none_or(|set| set.contains(path.as_str()));
+        for node in nodes {
             if type_kind(node.kind) {
                 index
                     .types_by_name
@@ -369,16 +393,24 @@ pub fn refresh_heritage_edges(
                         node.qualified_name.clone(),
                         node.kind,
                     ));
-                let bases = base_specs(node);
-                if !bases.is_empty() {
-                    index.declarations.push((path.clone(), node.clone(), bases));
+                if in_scope {
+                    let bases = base_specs(node);
+                    if !bases.is_empty() {
+                        index.declarations.push((path.clone(), node.clone(), bases));
+                    }
                 }
             }
         }
-        nodes_by_file.insert(path.clone(), nodes);
     }
 
-    store.delete_edges_by_tier_prefix_for_repo(source_repo_id, "heritage_")?;
+    match scope_files {
+        Some(files) => {
+            store.delete_edges_by_tier_prefix_for_files(source_repo_id, "heritage_", files)?;
+        }
+        None => {
+            store.delete_edges_by_tier_prefix_for_repo(source_repo_id, "heritage_")?;
+        }
+    }
 
     let mut summary = HeritageSummary::default();
     let mut declaration_files: Vec<String> = index
@@ -389,9 +421,9 @@ pub fn refresh_heritage_edges(
     declaration_files.sort();
     declaration_files.dedup();
     let mut edges_by_file: HashMap<String, Vec<Edge>> = HashMap::new();
-    for file in declaration_files {
-        let edges = store.edges_by_file_for_repo(source_repo_id, &file)?;
-        edges_by_file.insert(file, edges);
+    for file in &declaration_files {
+        let edges = store.edges_by_file_for_repo(source_repo_id, file)?;
+        edges_by_file.insert(file.clone(), edges);
     }
 
     let mut declarations = index.declarations.clone();
@@ -410,7 +442,7 @@ pub fn refresh_heritage_edges(
     for (file, node, bases) in declarations {
         let mut additions: Vec<Edge> = Vec::new();
         for base in &bases {
-            match resolve_base(&index, &config, repo_root, &file, &node, base) {
+            match resolve_base(&index, config, repo_root, &file, &node, base) {
                 Some((_target_file, target_qn, tier, confidence)) => {
                     match tier {
                         "heritage_same_file" => summary.same_file += 1,
@@ -452,7 +484,11 @@ pub fn refresh_heritage_edges(
         }
     }
 
-    for (file, edges) in edges_by_file {
+    let mut rewritten_files = Vec::new();
+    for file in declaration_files {
+        let Some(edges) = edges_by_file.remove(&file) else {
+            continue;
+        };
         if !edges.iter().any(|edge| {
             edge.confidence_tier
                 .as_deref()
@@ -462,9 +498,10 @@ pub fn refresh_heritage_edges(
         }
         store.rewrite_file_edges_for_repo(source_repo_id, &file, &edges)?;
         summary.files_rewritten += 1;
+        rewritten_files.push(file);
     }
 
-    Ok(summary)
+    Ok((summary, rewritten_files))
 }
 
 #[cfg(test)]

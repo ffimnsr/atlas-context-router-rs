@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use atlas_engine::{UpdateOptions, UpdateTarget, update_graph};
+use atlas_engine::{UpdateOptions, UpdateTarget, update_graph, update_graph_with_store};
 use atlas_repo::{RepoRelationshipKind, changed_files};
 use atlas_store_sqlite::{BuildFinishStats, Store};
 use camino::Utf8Path;
@@ -44,6 +44,7 @@ pub(super) fn run_registered_updates(
     if no_backup {
         eprintln!("Backup skipped (--no-backup)");
     }
+    let mut shared_store = Store::open(db_path).ok();
     for registration in registrations {
         if !registration.root.exists() {
             aggregate.failed_repo_count += 1;
@@ -122,33 +123,38 @@ pub(super) fn run_registered_updates(
             }
         }
 
-        if !dry_run && let Ok(store) = Store::open(db_path) {
+        if !dry_run && let Some(store) = shared_store.as_ref() {
             let _ = store.begin_build_for_repo(&registration.repo_id, registration.root.as_str());
         }
         let invalidation_target = target.clone();
         let progress = GraphBuildProgress::new(!cli.json);
-        let result = update_graph(
-            registration.root.as_path(),
-            db_path,
-            &UpdateOptions {
-                fail_fast,
-                dry_run,
-                batch_size: config.parse_batch_size(),
-                target,
-                budget: build_budget,
-                source_repo_id: Some(registration.repo_id.clone()),
-                namespace_qualified_names: registration.relationship.kind
-                    != RepoRelationshipKind::Root,
-                external_parsers: config.parsers.external.clone(),
-                extension_language: config.parsers.extension_language.clone(),
-                backup: backup_policy(config, no_backup),
-                progress: Some(progress.callback()),
-            },
-        );
+        let update_opts = UpdateOptions {
+            fail_fast,
+            dry_run,
+            batch_size: config.parse_batch_size(),
+            target,
+            budget: build_budget,
+            source_repo_id: Some(registration.repo_id.clone()),
+            namespace_qualified_names: registration.relationship.kind != RepoRelationshipKind::Root,
+            external_parsers: config.parsers.external.clone(),
+            extension_language: config.parsers.extension_language.clone(),
+            backup: backup_policy(config, no_backup),
+            progress: Some(progress.callback()),
+        };
+        let result = match shared_store.as_mut() {
+            Some(store) => update_graph_with_store(
+                registration.root.as_path(),
+                db_path,
+                store,
+                &update_opts,
+                false,
+            ),
+            None => update_graph(registration.root.as_path(), db_path, &update_opts),
+        };
         progress.finish();
         match result {
             Ok(summary) => {
-                if !dry_run && let Ok(store) = Store::open(db_path) {
+                if !dry_run && let Some(store) = shared_store.as_ref() {
                     let _ = store.finish_build_for_repo(
                         &registration.repo_id,
                         registration.root.as_str(),
@@ -175,7 +181,13 @@ pub(super) fn run_registered_updates(
                 if summary.budget.budget_hit {
                     aggregate.budget_hit_repo_count += 1;
                 }
-                if !dry_run {
+                let has_changes = summary.parsed > 0
+                    || summary.deleted > 0
+                    || summary.renamed > 0
+                    || summary.skipped_unsupported > 0
+                    || summary.parse_errors > 0
+                    || matches!(invalidation_target, UpdateTarget::Files(_));
+                if !dry_run && has_changes {
                     let _ = invalidate_experience_edges_for_target(
                         registration.root.as_path(),
                         db_path,
@@ -210,7 +222,7 @@ pub(super) fn run_registered_updates(
             }
             Err(error) => {
                 aggregate.failed_repo_count += 1;
-                if !dry_run && let Ok(store) = Store::open(db_path) {
+                if !dry_run && let Some(store) = shared_store.as_ref() {
                     let _ = store.fail_build_for_repo(
                         &registration.repo_id,
                         registration.root.as_str(),

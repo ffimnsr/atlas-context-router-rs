@@ -6,12 +6,14 @@
 //! the heading. Ambiguity never guesses: unresolved or multi-match mentions are
 //! counted and left without an edge.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use atlas_core::{Edge, EdgeKind, Node, NodeKind, RepoProvenance};
 use atlas_store_sqlite::{NodeListFilter, Store};
 use camino::Utf8Path;
+
+use crate::post_process_snapshot::RepoNodeSnapshot;
 
 const MENTION_TIER: &str = "markdown_mention";
 const MENTION_PATH_TIER: &str = "markdown_mention_path";
@@ -32,14 +34,61 @@ pub fn refresh_doc_mentions(
     source_repo_id: &str,
 ) -> Result<MentionPassSummary> {
     let index = MentionIndex::load(store, source_repo_id)?;
+    let (summary, _) =
+        refresh_doc_mentions_with_index(store, repo_root, source_repo_id, &index, None)?;
+    Ok(summary)
+}
+
+/// Refresh Markdown mention edges using a preloaded [`RepoNodeSnapshot`].
+///
+/// When `scope_files` is `Some`, only those Markdown files are scanned and
+/// written (still resolving symbols against the full repo index). All file
+/// replacements commit in a single SQLite transaction.
+pub(crate) fn refresh_doc_mentions_with_snapshot(
+    store: &mut Store,
+    repo_root: &Utf8Path,
+    source_repo_id: &str,
+    snapshot: &RepoNodeSnapshot,
+    scope_files: Option<&[String]>,
+) -> Result<(MentionPassSummary, Vec<String>)> {
+    let index = MentionIndex::from_snapshot(snapshot);
+    refresh_doc_mentions_with_index(store, repo_root, source_repo_id, &index, scope_files)
+}
+
+fn refresh_doc_mentions_with_index(
+    store: &mut Store,
+    repo_root: &Utf8Path,
+    source_repo_id: &str,
+    index: &MentionIndex,
+    scope_files: Option<&[String]>,
+) -> Result<(MentionPassSummary, Vec<String>)> {
     let provenance = RepoProvenance::new(source_repo_id.to_owned())
         .with_repo_fingerprint(format!("repo_fp_{source_repo_id}"));
-    let provenance_json = serde_json::to_value(&provenance).unwrap_or(serde_json::Value::Null);
     let mut summary = MentionPassSummary::default();
     let mut line_cache: HashMap<String, Option<Vec<String>>> = HashMap::new();
+    let scope_set: Option<HashSet<&str>> =
+        scope_files.map(|files| files.iter().map(String::as_str).collect());
+
+    // Group edges per Markdown file so multi-heading documents retain every
+    // heading's mention edges and the whole pass commits in one transaction.
+    let mut per_file_edges: BTreeMap<String, Vec<Edge>> = BTreeMap::new();
+    if let Some(files) = scope_files {
+        for path in files {
+            per_file_edges.entry(path.clone()).or_default();
+        }
+    } else {
+        for path in &index.markdown_files {
+            per_file_edges.entry(path.clone()).or_default();
+        }
+    }
 
     for &doc_index in &index.documents {
         let doc = &index.nodes[doc_index];
+        if let Some(set) = &scope_set
+            && !set.contains(doc.file_path.as_str())
+        {
+            continue;
+        }
         let Some(mentions) = doc
             .extra_json
             .get("mentions")
@@ -55,7 +104,7 @@ pub fn refresh_doc_mentions(
             .entry(doc.file_path.clone())
             .or_insert_with(|| read_doc_lines(repo_root, &doc.file_path));
         let section_text = section_text(lines.as_deref(), doc);
-        let mut edges = Vec::new();
+        let file_edges = per_file_edges.entry(doc.file_path.clone()).or_default();
         let mut targets: BTreeSet<String> = BTreeSet::new();
 
         for mention in mentions {
@@ -73,7 +122,7 @@ pub fn refresh_doc_mentions(
                         continue;
                     }
                     summary.resolved += 1;
-                    edges.push(Edge {
+                    file_edges.push(Edge {
                         id: 0,
                         kind: EdgeKind::References,
                         source_qn: doc.qualified_name.clone(),
@@ -84,7 +133,6 @@ pub fn refresh_doc_mentions(
                         confidence_tier: Some(tier.to_owned()),
                         extra_json: serde_json::json!({
                             "mention": text,
-                            "repo_provenance": provenance_json.clone(),
                         }),
                         repo_provenance: Some(provenance.clone()),
                     });
@@ -93,13 +141,28 @@ pub fn refresh_doc_mentions(
                 Resolution::Unresolved => {}
             }
         }
-
-        store
-            .replace_doc_mention_edges_for_repo(source_repo_id, &doc.file_path, &edges)
-            .with_context(|| format!("cannot refresh doc mentions for {}", doc.file_path))?;
     }
 
-    Ok(summary)
+    let entries: Vec<(&str, &[Edge])> = per_file_edges
+        .iter()
+        .map(|(path, edges)| (path.as_str(), edges.as_slice()))
+        .collect();
+    if scope_files.is_none() {
+        store
+            .replace_all_doc_mention_edges_for_repo(source_repo_id, &entries)
+            .context("cannot refresh repo doc mention edges")?;
+    } else if !entries.is_empty() {
+        store
+            .replace_doc_mention_edges_batch_for_repo(source_repo_id, &entries)
+            .context("cannot batch-refresh doc mention edges")?;
+    }
+    let rewritten_files: Vec<String> = per_file_edges
+        .into_iter()
+        .filter(|(_, edges)| !edges.is_empty())
+        .map(|(path, _)| path)
+        .collect();
+
+    Ok((summary, rewritten_files))
 }
 
 /// Resolve free-standing code spans against the mention index.
@@ -152,12 +215,66 @@ enum Resolution {
 struct MentionIndex {
     nodes: Box<[Node]>,
     files: BTreeSet<String>,
+    markdown_files: BTreeSet<String>,
     by_file: HashMap<String, Vec<usize>>,
     by_name: HashMap<String, Vec<usize>>,
     documents: Vec<usize>,
 }
 
 impl MentionIndex {
+    fn from_nodes(nodes: Vec<Node>) -> Self {
+        let mut files = BTreeSet::new();
+        let mut markdown_files = BTreeSet::new();
+        let mut by_file: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut documents = Vec::new();
+        for (index, node) in nodes.iter().enumerate() {
+            if node.kind == NodeKind::File {
+                files.insert(node.file_path.clone());
+            }
+            if node.language == "markdown" {
+                markdown_files.insert(node.file_path.clone());
+            }
+            by_file
+                .entry(node.file_path.clone())
+                .or_default()
+                .push(index);
+            if is_mention_target(node) {
+                by_name.entry(node.name.clone()).or_default().push(index);
+            }
+            if node.language == "markdown"
+                && node.kind == NodeKind::Module
+                && node.qualified_name.contains("::heading::")
+            {
+                documents.push(index);
+            }
+        }
+        Self {
+            nodes: nodes.into_boxed_slice(),
+            files,
+            markdown_files,
+            by_file,
+            by_name,
+            documents,
+        }
+    }
+
+    fn from_snapshot(snapshot: &RepoNodeSnapshot) -> Self {
+        let mut file_keys: Vec<&String> = snapshot
+            .nodes_by_file
+            .keys()
+            .filter(|path| !path.starts_with(".atlas/synthetic/"))
+            .collect();
+        file_keys.sort();
+        let mut nodes = Vec::new();
+        for path in file_keys {
+            if let Some(file_nodes) = snapshot.nodes_by_file.get(path) {
+                nodes.extend(file_nodes.iter().cloned());
+            }
+        }
+        Self::from_nodes(nodes)
+    }
+
     fn load(store: &Store, source_repo_id: &str) -> Result<Self> {
         let mut nodes = Vec::new();
         let mut offset = 0usize;
@@ -180,35 +297,7 @@ impl MentionIndex {
             }
         }
 
-        let mut files = BTreeSet::new();
-        let mut by_file: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut documents = Vec::new();
-        for (index, node) in nodes.iter().enumerate() {
-            if node.kind == NodeKind::File {
-                files.insert(node.file_path.clone());
-            }
-            by_file
-                .entry(node.file_path.clone())
-                .or_default()
-                .push(index);
-            if is_mention_target(node) {
-                by_name.entry(node.name.clone()).or_default().push(index);
-            }
-            if node.language == "markdown"
-                && node.kind == NodeKind::Module
-                && node.qualified_name.contains("::heading::")
-            {
-                documents.push(index);
-            }
-        }
-        Ok(Self {
-            nodes: nodes.into_boxed_slice(),
-            files,
-            by_file,
-            by_name,
-            documents,
-        })
+        Ok(Self::from_nodes(nodes))
     }
 
     fn resolve(&self, text: &str, section_text: &str, doc_file_path: &str) -> Resolution {

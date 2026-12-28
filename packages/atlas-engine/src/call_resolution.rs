@@ -7,7 +7,7 @@ use camino::Utf8Path;
 use rayon::prelude::*;
 
 use crate::go_calls::GoChainResolver;
-use crate::import_files::{ResolverConfig, load_resolver_config};
+use crate::import_files::{ResolverConfig, load_resolver_config_for_languages};
 use crate::java_calls::JavaResolver;
 use crate::package_resolution::{
     CallTargetIndex, SamePackageContext, call_meta, collect_import_bindings,
@@ -76,11 +76,12 @@ struct FileReconcileOutput {
     reachability_delta: ReachabilityDelta,
 }
 
-pub fn reconcile_call_targets(
+pub(crate) fn reconcile_call_targets_with_config(
     store: &mut Store,
     repo_root: &Utf8Path,
     source_repo_id: &str,
     file_paths: &[String],
+    shared_config: Option<&ResolverConfig>,
 ) -> Result<ReconcileSummary> {
     let mut seen = HashSet::with_capacity(file_paths.len());
     let unique_paths: Vec<String> = file_paths
@@ -89,7 +90,14 @@ pub fn reconcile_call_targets(
         .cloned()
         .collect();
     if unique_paths.is_empty() {
-        let config = load_resolver_config(repo_root);
+        let owned_config;
+        let config = match shared_config {
+            Some(config) => config,
+            None => {
+                owned_config = load_resolver_config_for_languages(repo_root, false, false, false);
+                &owned_config
+            }
+        };
         let guard = ReachabilityGuard::new(&config.reachability);
         return Ok(ReconcileSummary {
             touched_files: 0,
@@ -97,7 +105,6 @@ pub fn reconcile_call_targets(
         });
     }
 
-    let config = load_resolver_config(repo_root);
     let allowed_repo_ids = allowed_repo_ids(repo_root, source_repo_id);
     let has_java = unique_paths.iter().any(|path| path.ends_with(".java"));
     let has_go = unique_paths.iter().any(|path| path.ends_with(".go"));
@@ -108,6 +115,14 @@ pub fn reconcile_call_targets(
             Some("ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs")
         )
     });
+    let owned_config;
+    let config = match shared_config {
+        Some(config) => config,
+        None => {
+            owned_config = load_resolver_config_for_languages(repo_root, has_ts, has_go, has_java);
+            &owned_config
+        }
+    };
 
     let java_resolver = if has_java {
         match JavaResolver::build(store, source_repo_id) {
@@ -250,7 +265,7 @@ pub fn reconcile_call_targets(
                     &path,
                     edges,
                     nodes,
-                    &config,
+                    config,
                     repo_root,
                     &mut python_state,
                 );
@@ -268,7 +283,7 @@ pub fn reconcile_call_targets(
                         &path,
                         &edges,
                         nodes,
-                        &config,
+                        config,
                         repo_root,
                         &mut python_state,
                     );
@@ -283,7 +298,7 @@ pub fn reconcile_call_targets(
                     &path,
                     &edges,
                     &nodes,
-                    &config,
+                    config,
                     repo_root,
                     &mut python_state,
                 );
@@ -298,7 +313,7 @@ pub fn reconcile_call_targets(
         target_index: &target_index,
         owner_map: &owner_map,
         guard: &guard,
-        config: &config,
+        config,
         repo_root,
         source_repo_id,
         allowed_repo_ids: &allowed_repo_ids,
@@ -381,7 +396,7 @@ pub fn reconcile_call_targets(
                 &output.path,
                 &mut output.edges,
                 &output.nodes,
-                &config,
+                config,
                 repo_root,
                 &mut python_state,
             )

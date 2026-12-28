@@ -11,8 +11,10 @@ use atlas_core::{AtlasError, Edge, EdgeKind, Node, Result};
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
 
-use super::Store;
-use super::helpers::row_to_node;
+use super::{
+    Store,
+    helpers::{row_to_edge_hydrated_at, row_to_node_hydrated_at},
+};
 
 /// Upper bound on candidate terms accepted by one query.
 const MAX_ASK_TERMS: usize = 24;
@@ -63,7 +65,7 @@ pub fn ask_candidates(
     let sql = format!(
         "SELECT id, kind, name, qualified_name, file_path, line_start, line_end,
                 language, parent_name, params, return_type, modifiers,
-                is_test, file_hash, extra_json
+                is_test, file_hash, extra_json, source_repo_id
          FROM nodes
          WHERE ({}){repo_clause}
          ORDER BY file_path, line_start, qualified_name
@@ -77,10 +79,14 @@ pub fn ask_candidates(
     }
     let limit_i64 = limit.min(20_000) as i64;
     params_vec.push(Value::Integer(limit_i64));
-    let rows = stmt
-        .query_map(params_from_iter(params_vec), row_to_node)
-        .map_err(db_err)?;
-    Ok(rows.filter_map(|row| row.ok()).collect())
+    store.with_repo_provenance_map(|repo_map| {
+        let rows = stmt
+            .query_map(params_from_iter(params_vec), |row| {
+                row_to_node_hydrated_at(row, 0, repo_map)
+            })
+            .map_err(db_err)?;
+        Ok(rows.filter_map(|row| row.ok()).collect())
+    })
 }
 
 /// Load every edge touching any node in `qns`, filtered by kind.
@@ -111,7 +117,7 @@ pub fn edges_touching(
         .join(",");
     let sql = format!(
         "SELECT id, kind, source_qualified, target_qualified, file_path,
-                line, confidence, confidence_tier, extra_json
+                line, confidence, confidence_tier, extra_json, source_repo_id
          FROM edges
          WHERE (source_qualified IN ({placeholders}) OR target_qualified IN ({placeholders}))
            AND kind IN ({kinds})
@@ -123,10 +129,14 @@ pub fn edges_touching(
     params_vec.extend(qns.iter().map(|qn| Value::Text((*qn).clone())));
     let limit_i64 = limit.min(50_000) as i64;
     params_vec.push(Value::Integer(limit_i64));
-    let rows = stmt
-        .query_map(params_from_iter(params_vec), super::helpers::row_to_edge)
-        .map_err(db_err)?;
-    Ok(rows.filter_map(|row| row.ok()).collect())
+    store.with_repo_provenance_map(|repo_map| {
+        let rows = stmt
+            .query_map(params_from_iter(params_vec), |row| {
+                row_to_edge_hydrated_at(row, 0, repo_map)
+            })
+            .map_err(db_err)?;
+        Ok(rows.filter_map(|row| row.ok()).collect())
+    })
 }
 
 fn escape_like(term: &str) -> String {

@@ -49,6 +49,17 @@ pub struct GraphStoreRecovery {
     pub full_rebuild_required: bool,
 }
 
+/// Result of [`Store::prepare_graph_store_rebuild_with_store`], carrying the
+/// open [`Store`] handle when available so callers can reuse one SQLite
+/// connection across build/update lifecycle steps instead of reopening it.
+pub struct PreparedGraphStore {
+    pub recovery: GraphStoreRecovery,
+    pub store: Option<Store>,
+    /// True when `PRAGMA quick_check` (or fresh post-quarantine creation) just
+    /// verified the database inside this command.
+    pub verified_in_command: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphStoreRecoveryError {
     pub db_path: Box<str>,
@@ -238,13 +249,34 @@ impl Store {
         recovery_mode: GraphRecoveryMode,
         allow_automatic_quarantine: bool,
     ) -> std::result::Result<GraphStoreRecovery, GraphStoreRecoveryError> {
-        let health_class = inspect_graph_store_health(db_path)?;
+        Self::prepare_graph_store_rebuild_with_store(
+            db_path,
+            recovery_mode,
+            allow_automatic_quarantine,
+        )
+        .map(|prepared| prepared.recovery)
+    }
+
+    /// Inspect graph store health, optionally quarantine and recreate on
+    /// corruption, and return the open [`Store`] handle for reuse across the
+    /// rest of the command.
+    pub fn prepare_graph_store_rebuild_with_store(
+        db_path: &str,
+        recovery_mode: GraphRecoveryMode,
+        allow_automatic_quarantine: bool,
+    ) -> std::result::Result<PreparedGraphStore, GraphStoreRecoveryError> {
+        let (health_class, opened_store, verified_in_command) =
+            inspect_graph_store_health_with_store(db_path)?;
         let Some(health_class) = health_class else {
-            return Ok(GraphStoreRecovery {
-                recovery_mode,
-                health_class: None,
-                quarantine_path: None,
-                full_rebuild_required: false,
+            return Ok(PreparedGraphStore {
+                recovery: GraphStoreRecovery {
+                    recovery_mode,
+                    health_class: None,
+                    quarantine_path: None,
+                    full_rebuild_required: false,
+                },
+                store: opened_store,
+                verified_in_command,
             });
         };
 
@@ -254,13 +286,20 @@ impl Store {
                 | GraphStoreHealthClass::SchemaMismatch
                 | GraphStoreHealthClass::LogicalInconsistency
         ) {
-            return Ok(GraphStoreRecovery {
-                recovery_mode,
-                health_class: Some(health_class),
-                quarantine_path: None,
-                full_rebuild_required: false,
+            return Ok(PreparedGraphStore {
+                recovery: GraphStoreRecovery {
+                    recovery_mode,
+                    health_class: Some(health_class),
+                    quarantine_path: None,
+                    full_rebuild_required: false,
+                },
+                store: opened_store,
+                verified_in_command,
             });
         }
+
+        // Release any open handle before renaming/quarantining DB files.
+        drop(opened_store);
 
         match recovery_mode {
             GraphRecoveryMode::AutoQuarantineAndRebuild => {
@@ -284,7 +323,7 @@ impl Store {
                         Some(error.to_string()),
                     )
                 })?;
-                Store::open(db_path).map_err(|error| {
+                let fresh_store = Store::open(db_path).map_err(|error| {
                     GraphStoreRecoveryError::new(
                         db_path,
                         health_class,
@@ -295,11 +334,15 @@ impl Store {
                         )),
                     )
                 })?;
-                Ok(GraphStoreRecovery {
-                    recovery_mode,
-                    health_class: Some(health_class),
-                    quarantine_path: Some(quarantine_path),
-                    full_rebuild_required: true,
+                Ok(PreparedGraphStore {
+                    recovery: GraphStoreRecovery {
+                        recovery_mode,
+                        health_class: Some(health_class),
+                        quarantine_path: Some(quarantine_path),
+                        full_rebuild_required: true,
+                    },
+                    store: Some(fresh_store),
+                    verified_in_command: true,
                 })
             }
             GraphRecoveryMode::ManualRebuildRequired | GraphRecoveryMode::BlockOnly => Err(
@@ -309,18 +352,21 @@ impl Store {
     }
 }
 
-fn inspect_graph_store_health(
+fn inspect_graph_store_health_with_store(
     db_path: &str,
-) -> std::result::Result<Option<GraphStoreHealthClass>, GraphStoreRecoveryError> {
+) -> std::result::Result<
+    (Option<GraphStoreHealthClass>, Option<Store>, bool),
+    GraphStoreRecoveryError,
+> {
     if !Path::new(db_path).exists() {
-        return Ok(None);
+        return Ok((None, None, false));
     }
 
     let store = match Store::open(db_path) {
         Ok(store) => store,
         Err(error) => {
             let health_class = classify_graph_store_error(&error.to_string());
-            return Ok(Some(health_class));
+            return Ok((Some(health_class), None, false));
         }
     };
 
@@ -339,24 +385,51 @@ fn inspect_graph_store_health(
 
     if needs_probe {
         match store.graph_store_health_probe() {
-            Ok(Some(health_class)) => return Ok(Some(health_class)),
+            Ok(Some(health_class)) => return Ok((Some(health_class), Some(store), false)),
+            Ok(None) => {}
+            Err(error) => {
+                return Ok((
+                    Some(classify_graph_store_error(&error.to_string())),
+                    Some(store),
+                    false,
+                ));
+            }
+        }
+        match store.graph_store_structural_probe() {
+            Ok(Some(health_class)) => return Ok((Some(health_class), Some(store), false)),
             Ok(None) => {
                 if let Ok(now) = time::OffsetDateTime::now_utc()
                     .format(&time::format_description::well_known::Rfc3339)
                 {
                     let _ = store.record_integrity_probe_at(&now);
                 }
+                return Ok((None, Some(store), true));
             }
             Err(error) => {
-                return Ok(Some(classify_graph_store_error(&error.to_string())));
+                return Ok((
+                    Some(classify_graph_store_error(&error.to_string())),
+                    Some(store),
+                    false,
+                ));
             }
         }
     }
 
-    match store.graph_store_structural_probe() {
-        Ok(Some(health_class)) => Ok(Some(health_class)),
-        Ok(None) => Ok(None),
-        Err(error) => Ok(Some(classify_graph_store_error(&error.to_string()))),
+    // Within the 300 s integrity TTL, skip repeating the full `PRAGMA quick_check`
+    // and full-edges dangling scan, while still running the sub-millisecond
+    // legacy-identity guard on every command.
+    match store.legacy_identity_rows(1) {
+        Ok(rows) if !rows.is_empty() => Ok((
+            Some(GraphStoreHealthClass::LogicalInconsistency),
+            Some(store),
+            false,
+        )),
+        Ok(_) => Ok((None, Some(store), false)),
+        Err(error) => Ok((
+            Some(classify_graph_store_error(&error.to_string())),
+            Some(store),
+            false,
+        )),
     }
 }
 

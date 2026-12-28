@@ -98,6 +98,21 @@ pub struct Node {
 }
 
 impl Node {
+    /// Repository identity for this node, preferring hydrated `repo_provenance`
+    /// and falling back to legacy `extra_json.repo_id`.
+    pub fn repo_id(&self) -> Option<&str> {
+        self.repo_provenance
+            .as_ref()
+            .map(|provenance| provenance.repo_id.as_str())
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                self.extra_json
+                    .as_object()
+                    .and_then(|extra| extra.get("repo_id"))
+                    .and_then(|value| value.as_str())
+            })
+    }
+
     /// Build a concise text representation suitable for semantic embedding.
     ///
     /// Format: `{kind} {name}[({params})][ -> {return_type}]  [{qualified_name}]`

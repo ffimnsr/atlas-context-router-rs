@@ -6,7 +6,8 @@
 
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use atlas_store_sqlite::Store;
 use camino::Utf8Path;
 
 use crate::build::{BuildOptions, BuildSummary};
@@ -17,14 +18,39 @@ pub const BUILD_RUN_KIND: &str = "build";
 /// Metric label for incremental graph updates.
 pub const UPDATE_RUN_KIND: &str = "update";
 
+/// Minimum parsed-file count in an incremental update that triggers a full
+/// `ANALYZE`; smaller updates run `PRAGMA optimize` when `sqlite_stat1` exists.
+const INCREMENTAL_ANALYZE_THRESHOLD: usize = 50;
+
 /// Run a full build, recording duration and parsed-file metrics.
 pub fn build_graph(
     repo_root: &Utf8Path,
     db_path: &str,
     opts: &BuildOptions,
 ) -> Result<BuildSummary> {
+    let _ = crate::history_migrate::isolate_history_database(db_path);
+    let mut store =
+        Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
+    build_graph_with_store(repo_root, db_path, &mut store, opts, false)
+}
+
+/// Run a full build using an already-open [`Store`] handle, recording duration
+/// and parsed-file metrics and refreshing planner statistics on the same handle.
+pub fn build_graph_with_store(
+    repo_root: &Utf8Path,
+    db_path: &str,
+    store: &mut Store,
+    opts: &BuildOptions,
+    source_verified_in_command: bool,
+) -> Result<BuildSummary> {
     let started = Instant::now();
-    let result = crate::build::build_graph(repo_root, db_path, opts);
+    let result = crate::build::build_graph_with_store(
+        repo_root,
+        db_path,
+        store,
+        opts,
+        source_verified_in_command,
+    );
     record_run(
         BUILD_RUN_KIND,
         started.elapsed().as_millis() as u64,
@@ -32,7 +58,7 @@ pub fn build_graph(
         result.is_ok(),
     );
     if result.is_ok() && !opts.dry_run {
-        refresh_planner_statistics(db_path);
+        refresh_planner_statistics_on_store(store, false);
     }
     result
 }
@@ -43,40 +69,55 @@ pub fn update_graph(
     db_path: &str,
     opts: &UpdateOptions,
 ) -> Result<UpdateSummary> {
+    let mut store =
+        Store::open(db_path).with_context(|| format!("cannot open database at {db_path}"))?;
+    update_graph_with_store(repo_root, db_path, &mut store, opts, false)
+}
+
+/// Run an incremental update using an already-open [`Store`] handle, recording
+/// duration and parsed-file metrics and refreshing planner statistics on the
+/// same handle.
+pub fn update_graph_with_store(
+    repo_root: &Utf8Path,
+    db_path: &str,
+    store: &mut Store,
+    opts: &UpdateOptions,
+    source_verified_in_command: bool,
+) -> Result<UpdateSummary> {
     let started = Instant::now();
-    let result = crate::update::update_graph(repo_root, db_path, opts);
+    let result = crate::update::update_graph_with_store(
+        repo_root,
+        db_path,
+        store,
+        opts,
+        source_verified_in_command,
+    );
     record_run(
         UPDATE_RUN_KIND,
         started.elapsed().as_millis() as u64,
         result.as_ref().ok().map(|summary| summary.parsed as u64),
         result.is_ok(),
     );
-    // Skip statistics refresh when the update was a no-op: `ANALYZE` walks the
-    // whole database and would dominate an empty incremental run.
+    // Skip statistics refresh when the update was a no-op, and use incremental
+    // `PRAGMA optimize` on small updates so a 1-file edit avoids a ~250 ms
+    // full-DB `ANALYZE`.
     if let Ok(summary) = &result
         && !opts.dry_run
         && summary.parsed > 0
     {
-        refresh_planner_statistics(db_path);
+        refresh_planner_statistics_on_store(store, summary.parsed >= INCREMENTAL_ANALYZE_THRESHOLD);
     }
     result
 }
 
-/// Recompute `sqlite_stat1` after the graph shape changed.
+/// Recompute `sqlite_stat1` / `PRAGMA optimize` on an open `Store`.
 ///
 /// Failures are logged and never fail the build/update: stale planner
 /// statistics only cost a suboptimal plan, while a hard error here would
 /// discard an otherwise successful run.
-fn refresh_planner_statistics(db_path: &str) {
-    match atlas_store_sqlite::Store::open(db_path) {
-        Ok(store) => {
-            if let Err(error) = store.optimize_for_reads() {
-                tracing::warn!("cannot refresh graph planner statistics: {error:#}");
-            }
-        }
-        Err(error) => {
-            tracing::warn!("cannot open graph database to refresh planner statistics: {error:#}");
-        }
+fn refresh_planner_statistics_on_store(store: &Store, force_analyze: bool) {
+    if let Err(error) = store.optimize_incremental(force_analyze) {
+        tracing::warn!("cannot refresh graph planner statistics: {error:#}");
     }
 }
 
