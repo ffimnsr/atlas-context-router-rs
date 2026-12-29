@@ -41,14 +41,16 @@ fn build_and_update_outputs_preserve_coverage_recovery_and_noop_parity() {
     assert_eq!(build_data["rebuild_strategy"], "full_rebuild_from_source");
 
     // Verify single-pass build coverage matches standalone `measure_coverage` byte-for-byte.
-    let db_path = repo.path().join(".atlas/worldtree.db");
+    // Resolve the fixture root the same way `resolve_repo` does so macOS tempdir
+    // symlinks (`/var` -> `/private/var`) do not split the stable repo identity.
+    let repo_root_path = canonical_path(repo.path());
+    let repo_root = camino::Utf8Path::from_path(&repo_root_path).expect("utf8 repo root");
+    let db_path = repo_root_path.join(".atlas/worldtree.db");
     let store = Store::open(db_path.to_str().unwrap()).expect("open graph db");
-    let source_repo_id = atlas_repo::stable_repo_id(
-        camino::Utf8Path::from_path(repo.path()).expect("utf8 repo root"),
-    );
+    let source_repo_id = atlas_repo::stable_repo_id(repo_root);
     let registry = atlas_parser::ParserRegistry::with_defaults();
     let expected_cov = atlas_engine::coverage::measure_coverage(
-        camino::Utf8Path::from_path(repo.path()).expect("utf8 repo root"),
+        repo_root,
         &registry,
         &store,
         &source_repo_id,
@@ -69,7 +71,7 @@ fn build_and_update_outputs_preserve_coverage_recovery_and_noop_parity() {
 
     // Recovery metadata persisted on the reused connection.
     let status = store
-        .get_build_status(repo.path().to_str().unwrap())
+        .get_build_status(repo_root.as_str())
         .expect("read build status")
         .expect("build status row");
     assert_eq!(
