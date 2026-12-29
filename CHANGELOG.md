@@ -82,6 +82,32 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 - drop the unused `windows-sys` target dependency from `atlas-cli` and the stale `#[allow(deprecated)]` around `std::env::home_dir`; allow `Zlib` in `deny.toml` for `foldhash` 0.2 and remove the obsolete `number_prefix` advisory ignore now that `indicatif` 0.18 no longer pulls it
 - extract the Unix stdio broker (daemon attach/spawn, stdio relay, reconnect loop) and its signal handling into `commands/platform/broker.rs` / `commands/platform/broker_signals.rs`, bringing `platform.rs` back under the 1K LOC threshold
 
+## 1.7.22 - 2026-12-29
+
+### Fixes
+
+- quote markdown frontmatter string scalars (`b8aafee`)
+
+
+### Documentation
+
+- add Ingestion & Update Performance Patch roadmap (`ac9f989`)
+- update decisions in atlas (`27f2c29`)
+- update memory research for using turso db (`5f1fc54`)
+
+
+### Tests
+
+- fix refill budget fixture and complete Phase I7 validation (`ece5497`)
+- canonicalize fixture root in build/update parity test (`806e498`)
+
+
+### Maintenance
+
+- implement Phases I1-I3 ingestion speedup (`46fcc02`)
+- implement ingestion and update optimization phases I4-I6 (`29d6e41`)
+
+
 ## 1.7.21 - 2026-12-18
 
 ### Features
