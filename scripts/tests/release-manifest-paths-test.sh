@@ -46,4 +46,22 @@ fi
 verify_workspace_versions "$version" ||
   fail "verify_workspace_versions rejected aligned workspace manifests"
 
-printf 'PASS release manifest paths exclude nested fixtures\n'
+# Verify release local install mirrors `mk install` (~/.local/bin, --force --frozen).
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+cat >"$tmp_dir/cargo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$ATLAS_RELEASE_CARGO_ARGS"
+EOF
+chmod +x "$tmp_dir/cargo"
+
+install_root="$tmp_dir/local"
+ATLAS_INSTALL_ROOT="$install_root" ATLAS_RELEASE_CARGO_ARGS="$tmp_dir/cargo.args" \
+  PATH="$tmp_dir:$PATH" install_local_binary >"$tmp_dir/install.log"
+[[ -d "$install_root/bin" ]] || fail "install_local_binary did not create bin dir"
+grep -Fxq "install --force --frozen --path packages/atlas-cli --root $install_root" "$tmp_dir/cargo.args" ||
+  fail "unexpected cargo install args: $(cat "$tmp_dir/cargo.args")"
+grep -Fq "Installed atlas to $install_root/bin/atlas" "$tmp_dir/install.log" ||
+  fail "missing install confirmation output"
+
+printf 'PASS release manifest paths and local install\n'

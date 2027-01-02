@@ -31,19 +31,21 @@ usage() {
 Usage: scripts/release.sh [options] [<version>]
 
 Bump Atlas workspace crate versions, refresh Cargo.lock, run release quality gates,
-create release commit, create v-prefixed git tag, and push the commit and tag to origin.
+create release commit, create v-prefixed git tag, push the commit and tag to origin,
+and install atlas to ~/.local/bin.
 
 Release version source of truth: packages/atlas-cli/Cargo.toml
 Updated manifests: packages/*/Cargo.toml
 
 Options:
-  --major      Increment major version and reset minor/patch to zero.
-  --minor      Increment minor version and reset patch to zero.
-  --patch      Increment patch version.
-  --no-verify  Pass --no-verify to git commit and git push to skip git hooks.
-  --skip-push  Skip pushing release commit and tag to origin.
-  --publish    Publish all workspace crates to crates.io in dependency order.
-  -h, --help   Show this help message.
+  --major         Increment major version and reset minor/patch to zero.
+  --minor         Increment minor version and reset patch to zero.
+  --patch         Increment patch version.
+  --no-verify     Pass --no-verify to git commit and git push to skip git hooks.
+  --skip-push     Skip pushing release commit and tag to origin.
+  --skip-install  Skip installing atlas-cli to ~/.local/bin.
+  --publish       Publish all workspace crates to crates.io in dependency order.
+  -h, --help      Show this help message.
 
 Examples:
   scripts/release.sh --patch
@@ -358,6 +360,14 @@ publish_workspace() {
   done
 }
 
+install_local_binary() {
+  local install_root="${ATLAS_INSTALL_ROOT:-${HOME}/.local}"
+
+  mkdir -p "${install_root}/bin"
+  cargo install --force --frozen --path packages/atlas-cli --root "${install_root}"
+  printf 'Installed atlas to %s/bin/atlas\n' "${install_root}"
+}
+
 ensure_tag_absent() {
   local tag_name="$1"
 
@@ -373,6 +383,7 @@ ensure_tag_absent() {
 main() {
   local run_push=1
   local run_verify=1
+  local run_install=1
   local run_publish=0
   local version=""
   local bump_kind=""
@@ -386,6 +397,10 @@ main() {
         ;;
       --skip-push)
         run_push=0
+        shift
+        ;;
+      --skip-install)
+        run_install=0
         shift
         ;;
       --no-verify)
@@ -485,6 +500,10 @@ main() {
 
   if (( run_publish )); then
     publish_workspace
+  fi
+
+  if (( run_install )); then
+    install_local_binary
   fi
 
   printf 'Released %s -> %s (%s)\n' "$old_version" "$version" "$tag_name"
