@@ -208,7 +208,7 @@ jobs:
           if-no-files-found: warn
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (${{ matrix.os }} / ${{ matrix.stage }})
     if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ${{ matrix.os }}
 
@@ -218,6 +218,11 @@ jobs:
         os:
           - ubuntu-latest
           - macos-latest
+        stage:
+          - workspace
+          - quality-gates-1/3
+          - quality-gates-2/3
+          - quality-gates-3/3
 
     steps:
       - name: Checkout
@@ -234,9 +239,5 @@ jobs:
           shared-key: atlas-rust-${{ runner.os }}
           cache-on-failure: "true"
 
-      - name: Run tests
-        run: cargo test --workspace --locked
-
-      - name: SQLite FTS5 smoke test
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p atlas-cli --locked --test cli_quality_gates sqlite_fts5_smoke_round_trip -- --exact
+      - name: Run test stage (${{ matrix.stage }})
+        run: bash scripts/test-stage.sh "${{ matrix.stage }}"
