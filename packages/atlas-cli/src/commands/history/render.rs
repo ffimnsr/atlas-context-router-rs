@@ -34,19 +34,20 @@ impl HistoryBuildProgress {
             BuildProgressEvent::RunStarted { total_commits } => {
                 if self.state.is_plain() {
                     eprintln!("progress start: {total_commits} commit(s)");
-                } else if self.state.is_bar() {
-                    self.state
-                        .set_message(format!("resolving {total_commits} commit(s)"));
+                } else if self.state.is_spinner() {
+                    self.state.update(
+                        format!("0/{total_commits}"),
+                        format!("resolving {total_commits} commit(s)"),
+                    );
                 }
             }
             BuildProgressEvent::RunPhaseChanged { message } => {
                 let total = self.total_units.max(self.completed_units);
                 if self.state.is_plain() {
                     eprintln!("progress {}/{} {message}", self.completed_units, total);
-                } else if self.state.is_bar() {
-                    self.state.set_length(total);
-                    self.state.set_position(self.completed_units);
-                    self.state.set_message(message);
+                } else if self.state.is_spinner() {
+                    self.state
+                        .update(format!("{}/{total}", self.completed_units), message);
                 }
             }
             BuildProgressEvent::CommitStarted {
@@ -63,9 +64,11 @@ impl HistoryBuildProgress {
                 );
                 if self.state.is_plain() {
                     eprintln!("{message}");
-                } else if self.state.is_bar() {
-                    self.state.switch_to_bounded(self.total_units, message);
-                    self.state.set_position(self.completed_units);
+                } else if self.state.is_spinner() {
+                    self.state.update(
+                        format!("{}/{}", self.completed_units, self.total_units),
+                        message,
+                    );
                 }
             }
             BuildProgressEvent::CommitSkipped {
@@ -79,8 +82,9 @@ impl HistoryBuildProgress {
                 );
                 if self.state.is_plain() {
                     eprintln!("{message}");
-                } else if self.state.is_bar() {
-                    self.state.set_message(message);
+                } else if self.state.is_spinner() {
+                    self.state
+                        .update(format!("{commit_index}/{total_commits}"), message);
                 }
             }
             BuildProgressEvent::FileProcessed {
@@ -99,10 +103,9 @@ impl HistoryBuildProgress {
                 );
                 if self.state.is_plain() {
                     eprintln!("progress {}/{} {message}", self.completed_units, total);
-                } else if self.state.is_bar() {
-                    self.state.set_length(total);
-                    self.state.set_position(self.completed_units);
-                    self.state.set_message(message);
+                } else if self.state.is_spinner() {
+                    self.state
+                        .update(format!("{}/{total}", self.completed_units), message);
                 }
             }
             BuildProgressEvent::CommitPersistStepStarted {
@@ -122,10 +125,9 @@ impl HistoryBuildProgress {
                 );
                 if self.state.is_plain() {
                     eprintln!("progress {}/{} {message}", self.completed_units, total);
-                } else if self.state.is_bar() {
-                    self.state.set_length(total);
-                    self.state.set_position(self.completed_units);
-                    self.state.set_message(message);
+                } else if self.state.is_spinner() {
+                    self.state
+                        .update(format!("{}/{total}", self.completed_units), message);
                 }
             }
         }
@@ -359,7 +361,40 @@ pub(crate) fn print_churn_details(report: &atlas_history::ChurnReport) {
 
 #[cfg(test)]
 mod tests {
-    use atlas_history::HistoryEstimateSummary;
+    use atlas_history::{BuildProgressEvent, HistoryEstimateSummary};
+    use indicatif::ProgressDrawTarget;
+
+    use super::{CliProgressState, HistoryBuildProgress};
+
+    #[test]
+    fn history_progress_updates_spinner_prefix_and_message() {
+        let mut progress = HistoryBuildProgress {
+            state: CliProgressState::spinner_with_target(ProgressDrawTarget::hidden()),
+            completed_units: 0,
+            total_units: 0,
+        };
+
+        progress.observe(BuildProgressEvent::RunStarted { total_commits: 3 });
+        {
+            let spinner = progress.state.spinner_ref().expect("spinner");
+            assert_eq!(spinner.prefix(), "0/3");
+            assert_eq!(spinner.message(), "resolving 3 commit(s)");
+        }
+
+        progress.observe(BuildProgressEvent::CommitSkipped {
+            commit_index: 1,
+            total_commits: 3,
+            commit_sha: "0123456789abcdef".to_string(),
+        });
+        {
+            let spinner = progress.state.spinner_ref().expect("spinner");
+            assert_eq!(spinner.prefix(), "1/3");
+            assert_eq!(spinner.message(), "[1/3] 0123456789ab already indexed");
+        }
+
+        progress.finish();
+        assert!(progress.state.spinner_ref().expect("spinner").is_finished());
+    }
 
     #[test]
     fn history_confirmation_needed_respects_json_and_yes() {

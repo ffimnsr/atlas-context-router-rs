@@ -24,19 +24,19 @@ impl GraphBuildProgress {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match event {
             BuildProgressEvent::ScanStarted => {
-                state.set_message("Scanning repository...");
+                state.update("scan", "Scanning repository...");
                 if state.is_plain() {
                     eprintln!("Scanning repository...");
                 }
             }
             BuildProgressEvent::ScanCompleted { total_files } => {
-                state.set_message(format!("Found {total_files} files"));
+                state.update("scan", format!("Found {total_files} files"));
                 if state.is_plain() {
                     eprintln!("Found {total_files} files");
                 }
             }
             BuildProgressEvent::ParseStarted { total_files } => {
-                state.switch_to_bounded(total_files as u64, "Parsing files...");
+                state.update(format!("0/{total_files}"), "Parsing files...");
                 if state.is_plain() {
                     eprintln!("Parsing {total_files} files...");
                 }
@@ -46,8 +46,7 @@ impl GraphBuildProgress {
                 total_parsed,
                 total_files,
             } => {
-                state.set_position(total_parsed as u64);
-                state.set_message("Parsing files...");
+                state.update(format!("{total_parsed}/{total_files}"), "Parsing files...");
                 if state.is_plain() && (total_parsed % 250 == 0 || total_parsed == total_files) {
                     eprintln!("Parsed {total_parsed}/{total_files} files");
                 }
@@ -63,7 +62,7 @@ impl GraphBuildProgress {
                     "fold_duplicates" => "Folding duplicate edges...",
                     other => other,
                 };
-                state.set_message(label.to_owned());
+                state.update("post", label);
                 if state.is_plain() {
                     eprintln!("{label}");
                 }
@@ -77,5 +76,56 @@ impl GraphBuildProgress {
     pub(crate) fn finish(&self) {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use indicatif::ProgressDrawTarget;
+
+    use super::*;
+
+    #[test]
+    fn graph_progress_updates_spinner_across_build_phases() {
+        let progress = GraphBuildProgress {
+            state: Mutex::new(CliProgressState::spinner_with_target(
+                ProgressDrawTarget::hidden(),
+            )),
+        };
+
+        progress.observe(BuildProgressEvent::ScanStarted);
+        {
+            let state = progress.state.lock().expect("progress lock");
+            let spinner = state.spinner_ref().expect("spinner");
+            assert_eq!(spinner.prefix(), "scan");
+            assert_eq!(spinner.message(), "Scanning repository...");
+        }
+
+        progress.observe(BuildProgressEvent::ParseStarted { total_files: 10 });
+        progress.observe(BuildProgressEvent::BatchCompleted {
+            parsed_batch: 4,
+            total_parsed: 4,
+            total_files: 10,
+        });
+        {
+            let state = progress.state.lock().expect("progress lock");
+            let spinner = state.spinner_ref().expect("spinner");
+            assert_eq!(spinner.prefix(), "4/10");
+            assert_eq!(spinner.message(), "Parsing files...");
+        }
+
+        progress.observe(BuildProgressEvent::PostProcessStarted {
+            phase: "call_targets",
+        });
+        {
+            let state = progress.state.lock().expect("progress lock");
+            let spinner = state.spinner_ref().expect("spinner");
+            assert_eq!(spinner.prefix(), "post");
+            assert_eq!(spinner.message(), "Reconciling call targets...");
+        }
+
+        progress.observe(BuildProgressEvent::Finished);
+        let state = progress.state.lock().expect("progress lock");
+        assert!(state.spinner_ref().expect("spinner").is_finished());
     }
 }
