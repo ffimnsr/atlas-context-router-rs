@@ -82,6 +82,25 @@ Versioning policy may evolve while Atlas is still moving quickly, but release no
 - drop the unused `windows-sys` target dependency from `atlas-cli` and the stale `#[allow(deprecated)]` around `std::env::home_dir`; allow `Zlib` in `deny.toml` for `foldhash` 0.2 and remove the obsolete `number_prefix` advisory ignore now that `indicatif` 0.18 no longer pulls it
 - extract the Unix stdio broker (daemon attach/spawn, stdio relay, reconnect loop) and its signal handling into `commands/platform/broker.rs` / `commands/platform/broker_signals.rs`, bringing `platform.rs` back under the 1K LOC threshold
 
+## 1.7.23 - 2027-01-02
+
+### Features
+
+- replace progress bar with mk-rs-style spinner (`29ed043`)
+
+
+### CI
+
+- skip CI jobs on release commit pushes (`d672b2b`)
+- parallelize test stages and release verification gates (`3684809`)
+
+
+### Maintenance
+
+- simplify pre-commit lint and use locked quiet cargo test on pre-push (`6dcddbe`)
+- install atlas-cli to ~/.local/bin in release script (`de28312`)
+
+
 ## 1.7.22 - 2026-12-29
 
 ### Fixes
