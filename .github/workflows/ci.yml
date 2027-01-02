@@ -13,9 +13,14 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Skip push runs for release commits (`release: v*`) because `release.yml`
+# runs the verification gates and test suite on the matching `v*` tag push.
+# Keep job-level `if` guards (no dummy passing gate job) so the workflow ends
+# as `skipped` rather than `success` and `release.yml` does not skip tests.
 jobs:
   lint:
     name: Lint and Format
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ubuntu-latest
 
     steps:
@@ -43,6 +48,7 @@ jobs:
 
   docs:
     name: Docs
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ubuntu-latest
 
     steps:
@@ -67,6 +73,7 @@ jobs:
 
   bench-smoke:
     name: Bench Smoke
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ubuntu-latest
 
     steps:
@@ -89,6 +96,7 @@ jobs:
 
   bench-regression:
     name: Bench Regression
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ubuntu-latest
 
     steps:
@@ -119,6 +127,7 @@ jobs:
 
   rag-eval:
     name: RAG Eval
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ubuntu-latest
     # Informational: uploads the deterministic VQ1 report artifact but does not
     # gate merge. Gate failures are still visible in the job log.
@@ -152,6 +161,7 @@ jobs:
 
   coverage:
     name: Coverage Report
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ubuntu-latest
     continue-on-error: true
 
@@ -199,6 +209,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }})
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'release: v')"
     runs-on: ${{ matrix.os }}
 
     strategy:

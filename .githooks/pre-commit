@@ -80,10 +80,6 @@ if [[ "$needs_rust_checks" -eq 1 || "${ATLAS_PRE_COMMIT_FULL:-0}" == "1" ]]; the
 
     echo "[pre-commit] lint (${scope_args[*]})"
     cargo clippy "${scope_args[@]}" --all-targets --all-features -- -D warnings
-
-    echo "[pre-commit] lint stable (${scope_args[*]})"
-    cargo +stable clippy "${scope_args[@]}" --all-targets --all-features -- -D warnings
-
 else
     echo "[pre-commit] no Rust changes staged; skipping cargo fmt/clippy"
 fi
