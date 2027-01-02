@@ -5,5 +5,5 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 echo "[pre-push] test (--workspace)"
-./scripts/test-workspace-summary.sh --workspace
+cargo test --workspace --locked --quiet
 echo "[pre-push] test passed"

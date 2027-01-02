@@ -4,12 +4,9 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
-declare -A package_scope=()
-scope_args=()
 needs_rust_checks=0
-needs_workspace_checks=0
 
-collect_check_scope() {
+has_staged_rust_changes() {
     local file
     while IFS= read -r file; do
         [[ -z "$file" ]] && continue
@@ -17,27 +14,7 @@ collect_check_scope() {
         case "$file" in
             *.rs|Cargo.toml|Cargo.lock|rustfmt.toml|packages/*/Cargo.toml|packages/*/build.rs|packages/*/src/*|packages/*/tests/*|packages/*/benches/*)
                 needs_rust_checks=1
-                ;;
-            *)
-                ;;
-        esac
-
-        case "$file" in
-            Cargo.toml|Cargo.lock|rustfmt.toml)
-                needs_workspace_checks=1
-                ;;
-            packages/*)
-                local package_dir
-                package_dir="${file#packages/}"
-                package_dir="${package_dir%%/*}"
-                if [[ -n "$package_dir" ]]; then
-                    package_scope["$package_dir"]=1
-                else
-                    needs_workspace_checks=1
-                fi
-                ;;
-            *.rs)
-                needs_workspace_checks=1
+                return
                 ;;
             *)
                 ;;
@@ -45,41 +22,14 @@ collect_check_scope() {
     done < <(git diff --cached --name-only --diff-filter=ACMR)
 }
 
-build_scope_args() {
-    if [[ "$needs_workspace_checks" -eq 1 || "${ATLAS_PRE_COMMIT_FULL:-0}" == "1" ]]; then
-        scope_args=(--workspace)
-        return
-    fi
-
-    local packages=()
-    local package
-    for package in "${!package_scope[@]}"; do
-        packages+=("$package")
-    done
-    if [[ "${#packages[@]}" -eq 0 ]]; then
-        return
-    fi
-
-    IFS=$'\n' packages=($(printf '%s\n' "${packages[@]}" | sort))
-    unset IFS
-    for package in "${packages[@]}"; do
-        scope_args+=(-p "$package")
-    done
-}
-
-collect_check_scope
-build_scope_args
+has_staged_rust_changes
 
 if [[ "$needs_rust_checks" -eq 1 || "${ATLAS_PRE_COMMIT_FULL:-0}" == "1" ]]; then
     echo "[pre-commit] format check"
     cargo fmt --all --check
 
-    if [[ "${#scope_args[@]}" -eq 0 ]]; then
-        scope_args=(--workspace)
-    fi
-
-    echo "[pre-commit] lint (${scope_args[*]})"
-    cargo clippy "${scope_args[@]}" --all-targets --all-features -- -D warnings
+    echo "[pre-commit] lint (--workspace)"
+    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 else
     echo "[pre-commit] no Rust changes staged; skipping cargo fmt/clippy"
 fi
